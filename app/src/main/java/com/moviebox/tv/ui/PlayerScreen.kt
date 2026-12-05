@@ -11,7 +11,10 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -78,6 +81,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -128,6 +132,18 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
     // user is still navigating the buttons with the D-pad.
     var controlsTick by remember { mutableStateOf(0) }
     val bumpControls: () -> Unit = { controlsTick++ }
+    // Live: the "Other feeds" panel (see LiveFeedsPanel) and the button that
+    // opens it, which gets focus back when the panel closes.
+    var feedsOpen by remember { mutableStateOf(false) }
+    var returnToFeedsButton by remember { mutableStateOf(false) }
+    val feedsButtonFocus = remember { FocusRequester() }
+    var feedsButtonPlaced by remember { mutableStateOf(false) }
+    var feedsButtonFocused by remember { mutableStateOf(false) }
+    // See the surface's onPreviewKeyEvent.
+    var swallowOkUp by remember { mutableStateOf(false) }
+    val feedOptions = remember(state.currentLiveChannel?.id, state.liveSchedule, feedsOpen) {
+        if (play?.isLive == true) vm.liveFeedOptions() else null
+    }
     // (playerOverlayVisible mirroring moved below, after upNextCardVisible
     // is computed — it depends on the Up Next card being on screen.)
     // When the WebView fallback (LiveWebPlayer) is active, ExoPlayer's
@@ -323,9 +339,9 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
     // seeks 10s even while the user is trying to reach the overlay's or
     // the Up Next card's buttons — the "remote only fast-forwards, can't
     // pick Next/Cancel" complaint.
-    LaunchedEffect(controlsVisible, upNextCardVisible) {
+    LaunchedEffect(controlsVisible, upNextCardVisible, feedsOpen) {
         com.moviebox.tv.remote.RemoteController.playerOverlayVisible =
-            controlsVisible || upNextCardVisible
+            controlsVisible || upNextCardVisible || feedsOpen
     }
     // Live stream health — VideoPlayer reports stall recovery actions so
     // PlayerScreen can surface a small "Stabilising…" indicator instead of
@@ -454,19 +470,43 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
     // Hand D-pad focus to the buttons when the overlay shows, and back to the
     // player surface when it hides. This is what makes the remote able to
     // "move around the buttons" instead of only seeking.
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible && play != null && !state.useLiveWebPlayer) {
-            val target = if (focusSeekBarOnShow && play?.isLive != true) scrubFocus
-                         else playPauseFocus
+    LaunchedEffect(controlsVisible, feedsOpen) {
+        if (feedsOpen) {
+            // The panel places its own focus; the surface must not take it.
+        } else if (controlsVisible && play != null && !state.useLiveWebPlayer) {
+            // Live with other feeds: the controls open on "Other feeds". It is
+            // what a viewer reaches for on a match, and UP from the centre
+            // button found the full-screen surface instead of the top bar.
+            val wantFeeds = returnToFeedsButton ||
+                (play?.isLive == true && feedOptions != null)
+            val seekFirst = focusSeekBarOnShow && play?.isLive != true
+            returnToFeedsButton = false
             focusSeekBarOnShow = false
             // The overlay is an AnimatedVisibility — its focus target isn't
             // placed on the first frame, so requestFocus() throws until it is.
             // Retry briefly until it lands; without this, focus stays on the
             // player surface and OK toggles controls instead of pressing a button.
+            // The feeds button is waited for (it is placed a frame or two
+            // later); the centre button only if it never comes.
+            // Coming back from the panel, its focused card goes away after
+            // the button has taken focus, and Compose then hands focus to the
+            // surface: so for the button, keep at it until it has HELD focus
+            // for a few checks, not just until one request went through.
             var tries = 0
-            while (tries < 15) {
+            var held = 0
+            while (tries < 24) {
                 kotlinx.coroutines.delay(25)
-                if (runCatching { target.requestFocus() }.isSuccess) break
+                if (wantFeeds && feedsButtonPlaced) {
+                    if (feedsButtonFocused) {
+                        if (++held >= 4) break
+                    } else {
+                        held = 0
+                        runCatching { feedsButtonFocus.requestFocus() }
+                    }
+                } else if (!wantFeeds || tries >= 14) {
+                    val target = if (seekFirst) scrubFocus else playPauseFocus
+                    if (runCatching { target.requestFocus() }.isSuccess) break
+                }
                 tries++
             }
         } else if (!controlsVisible) {
@@ -587,6 +627,21 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
         Modifier.fillMaxSize().background(Color.Black)
             .focusRequester(playerFocus)
             .focusable()
+            // The OK that brought the controls up is released on whatever
+            // button focus moved to ~50 ms later, and a release is a click:
+            // one press showed the controls AND opened Other feeds (on the
+            // centre button it would toggle pause). Swallow that release.
+            .onPreviewKeyEvent { evt ->
+                val ok = evt.key == Key.DirectionCenter || evt.key == Key.Enter ||
+                    evt.key == Key.NumPadEnter
+                if (ok && evt.type == KeyEventType.KeyUp && swallowOkUp) {
+                    swallowOkUp = false
+                    true
+                } else {
+                    if (ok && evt.type == KeyEventType.KeyDown && controlsVisible) swallowOkUp = false
+                    false
+                }
+            }
             .onKeyEvent { evt ->
                 // Compose fires both Down and Up; only act on Down so a single
                 // press doesn't double-fire.
@@ -625,6 +680,8 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                     }
                     else -> {}
                 }
+                // The feeds panel owns the D-pad while it is open.
+                if (feedsOpen) return@onKeyEvent false
                 // Overlay already up → the focused button owns the D-pad; let
                 // Compose move focus between buttons instead of seeking. (Focus
                 // is normally on a button here, so this branch is the safety net
@@ -658,6 +715,9 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                         } else {
                             focusSeekBarOnShow = false
                             controlsVisible = true
+                            // This press only summons the controls; its release
+                            // must not press the button focus lands on.
+                            swallowOkUp = true
                         }
                         true
                     }
@@ -997,6 +1057,46 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    if (play?.isLive == true && feedOptions != null) {
+                        val pill = RoundedCornerShape(50)
+                        DisposableEffect(Unit) {
+                            feedsButtonPlaced = true
+                            onDispose { feedsButtonPlaced = false }
+                        }
+                        Row(
+                            Modifier
+                                .focusRequester(feedsButtonFocus)
+                                .focusProperties { down = playPauseFocus }
+                                .onFocusChanged {
+                                    feedsButtonFocused = it.isFocused
+                                    // Keeps the controls up while it is
+                                    // focused, as the other buttons do.
+                                    if (it.isFocused) bumpControls()
+                                }
+                                .tvFocusRing(pill)
+                                .clip(pill)
+                                .background(Color(0x33FFFFFF))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ownFocusIndication(),
+                                ) {
+                                    controlsVisible = false
+                                    feedsOpen = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.Rounded.SwapHoriz, null,
+                                tint = Color.White, modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Other feeds · ${feedOptions.second.size - 1}",
+                                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     if (play != null && !play.isLive) {
                         if (play.dubs.size > 1) {
                             Dropdown("Audio: ${play.selectedDub}",
@@ -1148,7 +1248,23 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                     // Default spatial focus search handles DOWN→seek-bar and
                     // UP→top-bar (explicit focusProperties to the bottom bar
                     // didn't resolve while its fade-in was still placing it).
-                    modifier = Modifier.focusRequester(playPauseFocus),
+                    modifier = Modifier
+                        .focusRequester(playPauseFocus)
+                        // Live: UP found the full-screen video surface (its
+                        // top edge is "above"), so the top bar, Other feeds
+                        // included, could not be reached. Linked explicitly,
+                        // only once the button is on screen.
+                        .focusProperties { if (feedsButtonPlaced) up = feedsButtonFocus }
+                        // The link above did not take on the TV build: UP
+                        // still found the surface. Done by hand.
+                        .onPreviewKeyEvent { evt ->
+                            if (evt.key == Key.DirectionUp && feedsButtonPlaced) {
+                                if (evt.type == KeyEventType.KeyDown) {
+                                    runCatching { feedsButtonFocus.requestFocus() }
+                                }
+                                true
+                            } else false
+                        },
                     onInteract = bumpControls,
                     onClick = {
                         exoRef?.let { it.playWhenReady = !it.isPlaying }
@@ -1280,6 +1396,32 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                 Text(
                     (if (delta < 0) "Back " else "Forward ") + formatTime(kotlin.math.abs(delta)),
                     color = Color(0xFFC9D0DA), fontSize = 15.sp,
+                )
+            }
+        }
+
+        // ---- Live: other feeds of this match ----
+        if (feedsOpen && play?.isLive == true) {
+            val close: () -> Unit = {
+                feedsOpen = false
+                returnToFeedsButton = true
+                controlsVisible = true
+            }
+            androidx.activity.compose.BackHandler(enabled = true, onBack = close)
+            val opts = feedOptions
+            if (opts == null) {
+                LaunchedEffect(Unit) { close() }
+            } else {
+                LiveFeedsPanel(
+                    match = opts.first,
+                    feeds = opts.second,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onClose = close,
+                    onPick = { id ->
+                        feedsOpen = false
+                        if (id != state.currentLiveChannel?.id) vm.pickLiveFeed(id)
+                        else close()
+                    },
                 )
             }
         }
@@ -1707,6 +1849,137 @@ private fun nextEpisodeFor(state: UiState): Pair<Int, Int>? {
     val ep = state.play?.episode?.takeIf { it > 0 } ?: state.currentEp ?: return null
     return nextEpisodeAfter(d, se, ep)
 }
+
+/**
+ * "Other feeds" for the match being watched: every channel listed for it,
+ * the one playing first ("Watching"), each with its language and how it did
+ * when last measured. A listed channel can be showing something else, and
+ * there was no way to move to another feed from the player (2026-12-05).
+ * OK switches; BACK closes (the caller's BackHandler). Over the bottom of
+ * the picture, so the match stays in view above it.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LiveFeedsPanel(
+    match: String,
+    feeds: List<MainViewModel.FeedOption>,
+    modifier: Modifier = Modifier,
+    onClose: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    // Focus on the first OTHER feed: the panel is opened to switch.
+    val target = remember { FocusRequester() }
+    val targetIndex = if (feeds.size > 1) 1 else 0
+    LaunchedEffect(Unit) {
+        repeat(20) {
+            if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
+            kotlinx.coroutines.delay(25)
+        }
+    }
+    Column(
+        modifier
+            .fillMaxWidth()
+            // BACK closes the panel. Left to the system, the first BACK only
+            // moved focus off the card onto the video and the panel stayed.
+            .onPreviewKeyEvent { evt ->
+                if (evt.key == Key.Back) {
+                    if (evt.type == KeyEventType.KeyUp) onClose()
+                    true
+                } else false
+            }
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent, 0.3f to Color(0xD9000000), 1f to Color(0xF2000000),
+                ),
+            )
+            .padding(top = 56.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 48.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Other feeds", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            // "England Premier League : Aston Villa vs Crystal Palace" -> the
+            // fixture; the competition is not what helps pick a feed.
+            val fixture = match.substringAfter(" : ", match).trim()
+            Text(
+                if (fixture.isNotBlank()) "$fixture  ·  pick another channel if this one isn't showing it"
+                else "Pick another channel if this one isn't showing the match",
+                color = FeedDim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        androidx.compose.foundation.lazy.LazyRow(
+            Modifier.focusGroup().tvFocusRestorer(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            items(feeds.size, key = { feeds[it].channel.id }) { i ->
+                val f = feeds[i]
+                FeedCard(
+                    f,
+                    if (i == targetIndex) Modifier.focusRequester(target) else Modifier,
+                ) { onPick(f.channel.id) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedCard(f: MainViewModel.FeedOption, modifier: Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier
+            .width(268.dp)
+            .height(112.dp)
+            .tvFocusable(shape = shape, scaleOnFocus = 1.06f, borderColor = Color.White, onClick = onClick)
+            .clip(shape)
+            .background(Color(0xFF161C26))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChannelLogoTile(f.channel)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                f.channel.displayName, color = Color.White, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (f.current) {
+                Text(
+                    "Watching", color = Color(0xFF06120B), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(5.dp))
+                        .background(com.moviebox.tv.ui.theme.Accent)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+                if (f.language.isNotBlank()) Spacer(Modifier.width(8.dp))
+            }
+            if (f.language.isNotBlank()) {
+                Text(f.language, color = FeedMeta, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+        if (f.quality.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+            // The dot repeats the words in colour, never instead of them.
+            Box(
+                Modifier.size(8.dp).clip(CircleShape).background(
+                    when {
+                        !f.good -> Color(0xFFE5484D)
+                        f.quality.startsWith("Smooth") -> com.moviebox.tv.ui.theme.Accent
+                        f.quality.startsWith("Tight") -> Color(0xFFE0A93B)
+                        else -> FeedDim
+                    },
+                ),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                f.quality, color = FeedMeta, fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private val FeedMeta = Color(0xFFC9D0DA)
+private val FeedDim = Color(0xFFA7B0BE)
 
 @Composable
 private fun SkipPill(label: String, onSkip: () -> Unit) {

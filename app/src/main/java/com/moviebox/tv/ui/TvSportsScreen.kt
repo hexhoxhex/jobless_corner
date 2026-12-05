@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -270,6 +271,48 @@ internal fun homeLiveOf(events: List<Classified>, nowSec: Long): List<Classified
 
 private const val HOME_FALLBACK = 6
 
+/**
+ * The home "Coming up" row: the same big competitions as Live now, starting
+ * within [UPCOMING_WINDOW_SEC], soonest first. Asked for 2026-12-05: Live now
+ * only ever showed what had started, so a match an hour away could not be
+ * found from the home, and opening its channel early showed something else.
+ */
+internal fun homeUpcomingOf(events: List<Classified>, nowSec: Long): List<Classified> =
+    events.asSequence()
+        .filter { it.primary != null }
+        .filter { c ->
+            c.e.startUnix?.let { it > nowSec && it - nowSec <= UPCOMING_WINDOW_SEC } == true
+        }
+        // The big competitions and top racing only: other motor sport and
+        // esports (tier 7) fill Live now when nothing else is on, but here
+        // an MMA "Grand Prix" filed under motor sport took a slot.
+        .filter { homeTier(it)?.let { tier -> tier <= 6 } == true }
+        .sortedBy { it.e.startUnix }
+        .toList()
+
+private const val UPCOMING_WINDOW_SEC = 24 * 3600L
+
+/** Close enough to kick-off that OK opens the feed (the build-up) instead of
+ *  setting a reminder. */
+internal const val UPCOMING_PLAY_WITHIN_SEC = 15 * 60L
+
+/** "In 25 min", "20:30", "Tomorrow 14:00", "Sat 16:00". */
+internal fun startLabel(startSec: Long, nowSec: Long): String {
+    val mins = (startSec - nowSec + 59) / 60
+    if (mins in 1..59) return "In $mins min"
+    val zone = java.time.ZoneId.systemDefault()
+    val start = java.time.Instant.ofEpochSecond(startSec).atZone(zone)
+    val today = java.time.Instant.ofEpochSecond(nowSec).atZone(zone).toLocalDate()
+    val hm = "%02d:%02d".format(start.hour, start.minute)
+    return when (start.toLocalDate()) {
+        today -> hm
+        today.plusDays(1) -> "Tomorrow $hm"
+        else -> start.dayOfWeek.getDisplayName(
+            java.time.format.TextStyle.SHORT, java.util.Locale.getDefault(),
+        ) + " " + hm
+    }
+}
+
 /** 90 minutes, half-time and stoppage time, with some to spare. */
 private const val HOME_FOOTBALL_MAX_SEC = 125 * 60L
 
@@ -426,6 +469,89 @@ internal fun LiveCard(
     }
 }
 
+/**
+ * A match that hasn't started, beside the Live now cards and built like them:
+ * competition, kick-off, the two sides, the feed. Kick-off sits in a quiet
+ * slate chip where a live card has its red LIVE one, so the two rows read
+ * apart at a glance. OK sets a reminder (the bell fills in) or, within
+ * [UPCOMING_PLAY_WITHIN_SEC] of kick-off, opens the feed.
+ */
+@Composable
+internal fun UpcomingCard(
+    c: Classified,
+    nowSec: Long,
+    reminded: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val start = c.e.startUnix ?: nowSec
+    val soon = start - nowSec <= UPCOMING_PLAY_WITHIN_SEC
+    Column(
+        modifier
+            .width(300.dp)
+            .height(156.dp)
+            .tvFocusable(shape = shape, scaleOnFocus = 1.06f, borderColor = Color.White, onClick = onClick)
+            .clip(shape)
+            .background(CardBg)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                c.league.uppercase(), color = Meta, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                startLabel(start, nowSec),
+                color = if (soon) Color(0xFF06120B) else Color.White,
+                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(5.dp))
+                    .background(if (soon) Accent else SlateChip)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+        }
+        if (c.sides.size == 2) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                c.sides.forEach {
+                    Text(
+                        it, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            Text(
+                Glyphs.plain(c.e.title), color = Color.White, fontSize = 17.sp,
+                fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { FeedLine(c) }
+            Spacer(Modifier.width(10.dp))
+            // What OK does, as an icon: play soon, else the reminder bell
+            // (filled green once set).
+            Icon(
+                when {
+                    soon -> Icons.Rounded.PlayArrow
+                    reminded -> Icons.Rounded.NotificationsActive
+                    else -> Icons.Rounded.Notifications
+                },
+                when {
+                    soon -> "Watch the build-up"
+                    reminded -> "Reminder set"
+                    else -> "Remind me"
+                },
+                tint = if (reminded || soon) Accent else Dim,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+private val SlateChip = Color(0xFF2A3342)
+
 @Composable
 private fun FeedLine(c: Classified) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -457,7 +583,7 @@ private fun FeedLine(c: Classified) {
 /** A channel's logo on the dark tile the Live TV grid uses; its initials when
  *  it has none or the image fails (some tv-logos paths have gone). */
 @Composable
-private fun ChannelLogoTile(ch: Channel) {
+internal fun ChannelLogoTile(ch: Channel) {
     var failed by remember(ch.logo) { mutableStateOf(false) }
     val monogram = ch.logo.isNullOrBlank() || failed
     Box(

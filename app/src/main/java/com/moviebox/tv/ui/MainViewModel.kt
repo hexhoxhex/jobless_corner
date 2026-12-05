@@ -1580,6 +1580,105 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return liveProxy.teachNow(channelId, host, page, referer).report
     }
 
+    /** One feed of the match being watched, as the player's "Other feeds"
+     *  panel shows it. */
+    data class FeedOption(
+        val channel: com.moviebox.tv.data.live.Channel,
+        val current: Boolean,
+        /** "English", "Other language", or "" when the name doesn't say. */
+        val language: String,
+        /** How it did when last measured, in words; blank when never. */
+        val quality: String,
+        /** False when it was measured broken, dead or too slow. */
+        val good: Boolean,
+    )
+
+    /**
+     * The match on the current live channel and every feed listed for it:
+     * the one playing first, then feeds in its language, best measured
+     * first, unmeasured after, broken last (as the phone remote orders them).
+     * Measures nothing: checking 20-odd feeds at once is what gets this
+     * address refused by the site. Null when no match is on this channel.
+     *
+     * Asked for 2026-12-05: a match's listed channel can be showing
+     * something else, and there was no way to move to another feed of the
+     * same match from the player.
+     */
+    fun liveFeedOptions(): Pair<String, List<FeedOption>>? {
+        val currentCh = _state.value.currentLiveChannel ?: return null
+        val current = currentCh.id
+        val schedule = com.moviebox.tv.reminders.ReminderWarm
+            .scheduleOrCached(_state.value.liveSchedule)
+        val nowSec = System.currentTimeMillis() / 1000
+        // The one match on now. siblingFeeds() pools every event on this
+        // channel within hours either side, so a busy channel offered 28
+        // "feeds" for a 7-feed match, most of them other games.
+        val onAir = schedule.filter { ev ->
+            ev.channels.any { it.id == current } &&
+                ev.startUnix?.let { it <= nowSec + 30 * 60 && it >= nowSec - 3 * 3600 } == true
+        }
+        val match = onAir.filter { (it.startUnix ?: 0L) <= nowSec + 5 * 60 }
+            .maxByOrNull { it.startUnix ?: 0L }
+            ?: onAir.minByOrNull { it.startUnix ?: Long.MAX_VALUE }
+            ?: return null
+        // The feed lists some events twice, under two headings: one match.
+        val siblings = LinkedHashMap<String, String>()
+        schedule.filter { it.title.trim() == match.title.trim() && it.startUnix == match.startUnix }
+            .flatMap { it.channels }
+            .forEach { siblings.putIfAbsent(it.id, it.name) }
+        if (siblings.size <= 1) return null
+        val event = match.title
+        val ranker = com.moviebox.tv.data.live.FeedRanker
+        val lang = com.moviebox.tv.data.live.ChannelLanguage
+        val myLang = lang.guess(currentCh.name)
+        val byId = _state.value.liveChannels.associateBy { it.id }
+        val options = siblings.map { (id, name) ->
+            val ch = byId[id] ?: com.moviebox.tv.data.live.Channel(
+                id = id, name = name, streamUrl = null, status = null,
+                logo = null, group = null, tvgId = null,
+            )
+            val guess = lang.guess(name)
+            val broken = ranker.brokenReason(id)
+            val r = ranker.cached(id)?.result
+            val (quality, good) = when {
+                broken != null -> "Broken: $broken" to false
+                // Unmeasured says nothing ("Not checked yet" on every card
+                // was only noise).
+                r == null -> "" to true
+                !r.ok -> "Didn't play when checked" to false
+                r.headroom >= com.moviebox.tv.data.live.FeedRanker.MIN_HEADROOM ->
+                    "Smooth when checked" to true
+                r.headroom >= 1.0f -> "Tight, may buffer" to true
+                else -> "Too slow when checked" to false
+            }
+            FeedOption(
+                channel = ch,
+                current = id == current,
+                language = when (guess) {
+                    com.moviebox.tv.data.live.ChannelLanguage.Guess.ENGLISH -> "English"
+                    com.moviebox.tv.data.live.ChannelLanguage.Guess.OTHER -> "Other language"
+                    else -> ""
+                },
+                quality = quality,
+                good = good,
+            ) to (lang.compatible(myLang, guess) to (broken != null))
+        }.sortedWith(
+            compareByDescending<Pair<FeedOption, Pair<Boolean, Boolean>>> { it.first.current }
+                .thenByDescending { it.second.first }      // same language
+                .thenBy { it.second.second }               // broken last
+                .thenByDescending {
+                    ranker.cached(it.first.channel.id)?.result?.headroom ?: -1f
+                },
+        ).map { it.first }
+        return com.moviebox.tv.ui.Glyphs.plain(event) to options
+    }
+
+    /** The viewer picked another feed of the match in the player. */
+    fun pickLiveFeed(channelId: String) {
+        android.util.Log.i("LiveDiag", "FEEDS viewer picked $channelId from the player")
+        playScheduleChannel(channelId)
+    }
+
     /** Channels carrying the same fixture as [channelId]. */
     fun siblingFeeds(channelId: String): Map<String, String> =
         com.moviebox.tv.data.live.FeedRanker.siblingsOf(

@@ -195,10 +195,16 @@ fun TvHomeScreen(state: UiState, vm: MainViewModel) {
             value = System.currentTimeMillis() / 1000
         }
     }
-    val liveNow = remember(state.liveSchedule, state.liveChannels, nowSec) {
-        homeLiveOf(classifySchedule(state.liveSchedule, state.liveChannels), nowSec)
-            .take(LIVE_ROW_MAX)
+    val classified = remember(state.liveSchedule, state.liveChannels) {
+        classifySchedule(state.liveSchedule, state.liveChannels)
     }
+    val liveNow = remember(classified, nowSec) {
+        homeLiveOf(classified, nowSec).take(LIVE_ROW_MAX)
+    }
+    val upcoming = remember(classified, nowSec) {
+        homeUpcomingOf(classified, nowSec).take(LIVE_ROW_MAX)
+    }
+    val followKeys by vm.followKeys.collectAsState()
     val billboardOnScreen by remember {
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == "billboard" } }
     }
@@ -341,6 +347,53 @@ fun TvHomeScreen(state: UiState, vm: MainViewModel) {
                 }
             }
         }
+        if (upcoming.isNotEmpty()) {
+            item(key = "upcoming") {
+                // Setting a reminder redraws the home (the reminder list is
+                // read at its top) and the focused card lost focus with it:
+                // nothing on screen was focused and the remote did nothing.
+                // Put it back on the card that was pressed.
+                val upFocus = remember { HashMap<String, FocusRequester>() }
+                var refocus by remember { mutableStateOf<String?>(null) }
+                LaunchedEffect(refocus) {
+                    val k = refocus ?: return@LaunchedEffect
+                    repeat(12) {
+                        delay(60)
+                        runCatching { upFocus[k]?.requestFocus() }
+                    }
+                    refocus = null
+                }
+                UpcomingRow {
+                    LazyRow(
+                        Modifier.focusGroup().tvFocusRestorer(),
+                        state = rowState("upcoming"),
+                        contentPadding = PaddingValues(start = START.dp, end = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        items(upcoming, key = { "up-" + it.key() }) { c ->
+                            val reminderKey = com.moviebox.tv.data.live.FixtureParser
+                                .canonical(Glyphs.plain(c.e.title))
+                            val fr = upFocus.getOrPut(c.key()) { FocusRequester() }
+                            UpcomingCard(
+                                c, nowSec, reminded = reminderKey in followKeys,
+                                modifier = focusFor("upcoming", c.key()).focusRequester(fr),
+                            ) {
+                                val start = c.e.startUnix ?: 0L
+                                if (start - nowSec <= UPCOMING_PLAY_WITHIN_SEC) {
+                                    c.primary?.let {
+                                        opened("upcoming", c.key())
+                                        vm.playLiveFromHome(it.id)
+                                    }
+                                } else {
+                                    vm.toggleEventReminder(c.e)
+                                    refocus = c.key()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (recs.isNotEmpty()) {
             item(key = "recs") {
                 TvRow("For you") {
@@ -381,6 +434,30 @@ private fun TvRow(title: String, content: @Composable () -> Unit) {
             title, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = START.dp),
         )
+        EdgeSafeRow(START.dp, 48.dp, content)
+    }
+}
+
+/** "Coming up" heading: what the row holds and what OK does on it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UpcomingRow(content: @Composable () -> Unit) {
+    val whole = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    Column(
+        Modifier
+            .bringIntoViewRequester(whole)
+            .onFocusChanged { if (it.hasFocus) scope.launch { whole.bringIntoView() } },
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(Modifier.padding(start = START.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Coming up", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Next 24 hours  ·  OK to be reminded", color = Dim, fontSize = 15.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
         EdgeSafeRow(START.dp, 48.dp, content)
     }
 }
