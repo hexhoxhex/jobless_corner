@@ -752,6 +752,13 @@ class Repository(
         var lastError: Throwable? = null
         var tried = 0
         val startedAt = android.os.SystemClock.elapsedRealtime()
+        // A dub handed back while the original was asked for. Kept for last:
+        // the next source may have the original. Episodes of a series came
+        // in Hindi this way, from a source whose only copy was a dub (or
+        // several languages in one stream, where the player hears the first),
+        // while another source down the list had the English one.
+        val wantOriginal = only == null && isOriginalLanguage(dub)
+        var heldDub: PlayInfo? = null
         for (p in order) {
             tried++
             // Tell the viewer WHICH source is being tried. Resolving can take
@@ -804,10 +811,20 @@ class Repository(
                     )
                 }
             }
-            attempt.onSuccess {
+            val served = attempt.getOrNull()
+            if (served != null && wantOriginal && !playsOriginal(served)) {
+                android.util.Log.i(
+                    "Failover",
+                    "${p.label} has only '${served.selectedDub}' for '$title' — " +
+                        "asking the other sources for the original first",
+                )
+                if (heldDub == null) heldDub = served.copy(provider = p.label, providerSubjectId = id)
+                continue
+            }
+            if (served != null) {
                 android.util.Log.i("Failover", "served '$title' via ${p.label}")
                 ProviderMemory.remember(ctx, subjectId, p.label)
-                return it.copy(provider = p.label, providerSubjectId = id)
+                return served.copy(provider = p.label, providerSubjectId = id)
             }
             // The remembered pick just failed — drop the hint so a source that
             // has died doesn't keep getting first refusal on every retry.
@@ -817,6 +834,14 @@ class Repository(
                 "Failover",
                 "${p.label} failed for '$title': ${lastError?.message} — trying next",
             )
+        }
+        heldDub?.let { dubbed ->
+            android.util.Log.i(
+                "Failover",
+                "no source has the original of '$title' — playing ${dubbed.provider}'s " +
+                    "'${dubbed.selectedDub}'",
+            )
+            return dubbed
         }
         com.moviebox.tv.data.live.LiveStatus.note("No source has this title")
         throw ApiException(
@@ -1509,6 +1534,23 @@ class Repository(
         fun mapDubName(raw: String): String =
             if (raw.lowercase().startsWith("original")) "Original"
             else raw.replace("dub", "", ignoreCase = true).trim()
+
+        /** A language label that means the title's own audio: unnamed,
+         *  "Original…", or English. Not "Multi-audio": one stream with a
+         *  track per language, where the player hears only the first. */
+        fun isOriginalLanguage(name: String?): Boolean {
+            val n = name.orEmpty().trim().lowercase()
+            if (n.isEmpty()) return true
+            if (n.contains("multi")) return false
+            return n.startsWith("original") || n.contains("english")
+        }
+
+        /** [served] is in the original language as far as its source says:
+         *  by its label, or the source flags that copy as the original (a
+         *  Korean show's own audio may be called "Korean"). */
+        fun playsOriginal(served: PlayInfo): Boolean =
+            isOriginalLanguage(served.selectedDub) ||
+                served.dubs.any { it.original && it.name.equals(served.selectedDub, true) }
 
         private fun pickDub(dubs: List<DubDto>, requested: String): DubDto {
             dubs.firstOrNull {

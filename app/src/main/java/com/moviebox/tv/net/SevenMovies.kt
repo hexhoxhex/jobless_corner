@@ -263,8 +263,16 @@ object SevenMovies {
                     oneOf(server, entries, title, season, episode)
                 }
             } ?: return null
-            if (isDub(info.selectedDub)) {
-                if (dubbed == null) dubbed = info
+            // Titan's stream is one TS with a track per language whatever it
+            // calls itself (see the note below: "English" held Tamil, Telugu,
+            // Hindi, English, in that order), and the player hears the first.
+            // Episodes of a series came out in Hindi from it (2026-12-05).
+            // Held like any dub: it plays only when nothing else does.
+            val held = if (server == "titan" && !isDub(info.selectedDub)) {
+                info.copy(selectedDub = "Multi-audio")
+            } else info
+            if (isDub(held.selectedDub)) {
+                if (dubbed == null) dubbed = held
                 return null
             }
             android.util.Log.i(
