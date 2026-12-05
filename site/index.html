@@ -4,10 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Vijana BaruBaru — Download</title>
-<meta name="description" content="Vijana BaruBaru — hundreds of live TV channels plus a full movie & series library on Android TV, Android phone, iPhone, iPad and Windows. Download the app." />
+<meta name="description" content="Vijana BaruBaru — hundreds of live TV channels plus a full movie &amp; series library on Android TV, Android phone, iPhone, iPad, Windows, Mac and Linux. Download the app." />
 <meta name="theme-color" content="#0b0f14" />
 <meta property="og:title" content="Vijana BaruBaru" />
-<meta property="og:description" content="Live TV & movies for Android TV, phone, iPhone, iPad and Windows." />
+<meta property="og:description" content="Live TV &amp; movies for Android TV, phone, iPhone, iPad, Windows, Mac and Linux." />
 <style>
   :root{--bg:#0b0f14;--bg2:#121821;--card:#161e29;--text:#eef2f7;--muted:#93a1b3;
     --accent:#2bd4a4;--accent2:#20b88c;--border:#243042}
@@ -22,21 +22,24 @@
   .brand .dot{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#1c8fbf);
     display:grid;place-items:center;color:#062018;font-weight:900}
   .hero{text-align:center;margin-bottom:24px}
-  .hero h1{font-size:29px;line-height:1.15;margin:0 0 10px;font-weight:800}
+  .hero h1{font-size:29px;line-height:1.15;margin:0 0 10px;font-weight:800;text-wrap:balance}
   .hero p{color:var(--muted);margin:0;font-size:15px}
-  .pill{display:inline-flex;align-items:center;gap:6px;background:rgba(43,212,164,.12);color:var(--accent);
+  .pill{display:inline-flex;align-items:center;gap:7px;background:rgba(43,212,164,.12);color:var(--accent);
     border-radius:999px;padding:4px 11px;font-size:12px;font-weight:600;margin-bottom:14px}
+  .pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
   .card{background:linear-gradient(180deg,var(--card),var(--bg2));border:1px solid var(--border);
     border-radius:18px;padding:20px;margin-bottom:16px}
   .btn{display:flex;align-items:center;justify-content:center;gap:10px;background:var(--accent);color:#042018;
     font-weight:800;font-size:17px;border:none;border-radius:14px;padding:16px 18px;text-decoration:none;width:100%}
   .btn:active{transform:scale(.98);background:var(--accent2)}
   .btn svg{width:22px;height:22px}
+  .btn2{display:block;text-align:center;margin-top:10px;color:var(--accent);font-size:14px;font-weight:600;text-decoration:none}
   .meta{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin-top:12px}
   .meta b{color:var(--text);font-weight:600}
   .tip{display:flex;gap:9px;align-items:flex-start;background:rgba(43,212,164,.07);border:1px solid var(--border);
     border-radius:11px;padding:11px 12px;margin-top:14px;font-size:12.5px;color:var(--muted)}
   .tip b{color:var(--text)}
+  .tip a{color:var(--accent)}
   .tip .i{color:var(--accent);flex:none;font-weight:800}
   h3{margin:0 0 12px;font-size:13px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.6px}
   .steps{margin:0;padding:0;list-style:none;counter-reset:s}
@@ -45,11 +48,18 @@
   .steps li:last-child{border-bottom:0}
   .steps li::before{content:counter(s);flex:0 0 24px;height:24px;border-radius:50%;
     background:rgba(43,212,164,.15);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:13px;margin-top:1px}
-  .sha{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--muted);
-    word-break:break-all;background:#0d131b;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-top:8px}
-  .ch{color:var(--muted);font-size:13px}
+  .steps a{color:var(--accent)}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;background:#0d131b;
+    border:1px solid var(--border);border-radius:6px;padding:1px 5px;word-break:break-all}
+  .alts{display:flex;flex-direction:column;gap:8px}
+  .alt{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 14px;border:1px solid var(--border);
+    border-radius:11px;text-decoration:none;color:var(--text);font-size:14px}
+  .alt:active{background:rgba(43,212,164,.07)}
+  .alt .k{color:var(--muted)}
+  .ch{color:var(--muted);font-size:13px;white-space:nowrap}
   .foot{text-align:center;color:var(--muted);font-size:12px;margin-top:8px}
   .foot a{color:var(--accent);text-decoration:none}
+  [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -57,205 +67,203 @@
     <div class="brand"><span class="dot">V</span> Vijana BaruBaru</div>
 
     <div class="hero">
-      <span class="pill" id="osPill">● Android TV &amp; phone</span>
+      <span class="pill" id="osPill">Android TV &amp; phone</span>
       <h1>Live TV &amp; movies,<br/>on every screen.</h1>
-      <p>Hundreds of live channels and a full movie &amp; series library. Android TV, Android phone, iPhone, iPad and Windows desktop.</p>
+      <p>Hundreds of live channels and a full movie &amp; series library. Android TV, Android phone, iPhone, iPad, Windows, Mac and Linux.</p>
     </div>
 
-    <!-- Primary download card. The button's text/href is swapped to
-         the user's likely OS via the JS at the bottom — Windows users
-         get MSI by default, everyone else gets APK. The "Other
-         downloads" card below always shows both. -->
+    <!-- Primary download: the visitor's platform, picked by the script at
+         the bottom. Every file stays one tap away under "Other downloads". -->
     <div class="card">
       <a class="btn" id="dl" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg>
-        <span id="dlLabel">Download APK</span>
+        <span id="dlLabel">Download for Android</span>
       </a>
+      <a class="btn2" id="dl2" href="#" hidden></a>
       <div class="meta">
         <span>Version <b id="ver">latest</b></span>
         <span><b id="size">—</b></span>
         <span id="osReq">Android <b>8.0+</b></span>
       </div>
-      <div class="tip" id="apkTip">
+
+      <div class="tip" data-os="android">
         <span class="i">!</span>
-        <span>Use <b>Chrome</b> to download — if the download stops early it resumes instead of saving a broken file. If you ever see <b>"problem parsing the package"</b>, the download was cut short — just download again.</span>
+        <span>Use <b>Chrome</b> to download: if the download stops early it carries on instead of saving a broken file. If you see <b>"problem parsing the package"</b>, the download was cut short, so download it again.</span>
       </div>
-      <div class="tip" id="msiTip" style="display:none">
+      <div class="tip" data-os="windows" hidden>
         <span class="i">!</span>
-        <span>Windows SmartScreen will warn on first launch (build isn't code-signed yet) — click <b>More info</b> → <b>Run anyway</b>. You'll also need <b>VLC</b> installed from <a href="https://videolan.org" target="_blank" rel="noopener" style="color:var(--accent)">videolan.org</a> for playback; future builds will bundle it.</span>
+        <span>Windows may say it <b>protected your PC</b> the first time, because the app isn't signed yet. Click <b>More info</b>, then <b>Run anyway</b>. Nothing else to install: video plays inside the app.</span>
       </div>
-      <div class="tip" id="ipaTip" style="display:none">
+      <div class="tip" data-os="mac" hidden>
         <span class="i">!</span>
-        <span>An iPhone can't install this file from the browser: Apple only allows App Store apps, or apps you sign with your own <b>Apple ID</b>. <a href="https://sideloadly.io" target="_blank" rel="noopener" style="color:var(--accent)">Sideloadly</a> does that from a computer; <a href="https://altstore.io" target="_blank" rel="noopener" style="color:var(--accent)">AltStore</a> can do it from the phone.</span>
+        <span>Works on Apple silicon and Intel Macs. The first time, macOS may say it <b>can't check the app</b>, because it isn't from the App Store. Open <b>System Settings</b>, then <b>Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.</span>
+      </div>
+      <div class="tip" data-os="linux" hidden>
+        <span class="i">!</span>
+        <span>The <b>AppImage</b> runs on most distributions. On Ubuntu 22.04 or later, if it doesn't open, install <code>libfuse2</code> first. On Debian or Ubuntu you can take the <b>.deb</b> instead.</span>
+      </div>
+      <div class="tip" data-os="ios" hidden>
+        <span class="i">!</span>
+        <span>An iPhone can't install this file from the browser: Apple only allows App Store apps, or apps you sign with your own <b>Apple ID</b>. <a href="https://sideloadly.io" target="_blank" rel="noopener">Sideloadly</a> does that from a computer; <a href="https://altstore.io" target="_blank" rel="noopener">AltStore</a> can do it from the phone.</span>
       </div>
     </div>
 
-    <!-- Per-OS install steps. JS toggles which card is visible based
-         on detected platform; both remain available via the "Other
-         downloads" card so e.g. a phone user can grab the MSI for
-         their PC. -->
-    <div class="card" id="apkSteps">
+    <!-- Install steps for each platform; the script shows the visitor's. -->
+    <div class="card" data-os="android">
       <h3>Install on Android in 4 steps</h3>
       <ul class="steps">
-        <li><span>Tap <b style="color:var(--accent)">&nbsp;Download APK&nbsp;</b> and let it finish completely.</span></li>
+        <li><span>Tap <b style="color:var(--accent)">Download for Android</b> and let it finish completely.</span></li>
         <li><span>Open the downloaded file (check your Downloads if nothing happens).</span></li>
-        <li><span>If asked, allow your browser to <b>install unknown apps</b> — just once.</span></li>
-        <li><span>Tap <b>Install</b>. Updates land inside the app from then on.</span></li>
+        <li><span>If asked, allow your browser to <b>install unknown apps</b>. You only do this once.</span></li>
+        <li><span>Tap <b>Install</b>. Updates arrive inside the app from then on.</span></li>
       </ul>
     </div>
 
-    <div class="card" id="msiSteps" style="display:none">
+    <div class="card" data-os="windows" hidden>
       <h3>Install on Windows in 3 steps</h3>
       <ul class="steps">
-        <li><span>Click <b style="color:var(--accent)">&nbsp;Download for Windows&nbsp;</b> and let the MSI finish downloading.</span></li>
-        <li><span>Double-click the MSI. If SmartScreen blocks it, hit <b>More info</b> → <b>Run anyway</b>.</span></li>
-        <li><span>Launch <b>Vijana BaruBaru</b> from the Start menu. (Install VLC from videolan.org first for video playback.)</span></li>
+        <li><span>Click <b style="color:var(--accent)">Download for Windows</b>. It needs no administrator rights.</span></li>
+        <li><span>Open the downloaded file. If Windows warns you, click <b>More info</b>, then <b>Run anyway</b>, and follow the installer.</span></li>
+        <li><span>Start <b>Vijana BaruBaru</b> from the Start menu. Windows 10 or 11.</span></li>
       </ul>
     </div>
 
-    <div class="card" id="ipaSteps" style="display:none">
+    <div class="card" data-os="mac" hidden>
+      <h3>Install on a Mac in 3 steps</h3>
+      <ul class="steps">
+        <li><span>Click <b style="color:var(--accent)">Download for Mac</b> and open the downloaded <b>.dmg</b>.</span></li>
+        <li><span>Drag <b>Vijana BaruBaru</b> into <b>Applications</b>.</span></li>
+        <li><span>Open it from Applications. If macOS stops it, go to <b>System Settings</b>, then <b>Privacy &amp; Security</b>, click <b>Open Anyway</b>, and open it again.</span></li>
+      </ul>
+    </div>
+
+    <div class="card" data-os="linux" hidden>
+      <h3>Install on Linux in 3 steps</h3>
+      <ul class="steps">
+        <li><span>Click <b style="color:var(--accent)">Download for Linux</b> to get the <b>AppImage</b>.</span></li>
+        <li><span>Make it runnable: right-click it, open <b>Properties</b> and allow it to run as a program, or run <code>chmod +x vijanabarubaru-*.AppImage</code>.</span></li>
+        <li><span>Double-click it to start. On Debian or Ubuntu, the <b>.deb</b> installs it with your other apps instead: <code>sudo apt install ./vijanabarubaru-*.deb</code></span></li>
+      </ul>
+    </div>
+
+    <div class="card" data-os="ios" hidden>
       <h3>Install on iPhone or iPad in 4 steps</h3>
       <ul class="steps">
-        <li><span>On a Windows PC or Mac, download the iPhone file and install <a href="https://sideloadly.io" target="_blank" rel="noopener" style="color:var(--accent)">Sideloadly</a>. On Windows, also install <b>iTunes</b> and <b>iCloud</b> from Apple's website, not the Microsoft Store.</span></li>
+        <li><span>On a Windows PC or Mac, download the iPhone file and install <a href="https://sideloadly.io" target="_blank" rel="noopener">Sideloadly</a>. On Windows, also install <b>iTunes</b> and <b>iCloud</b> from Apple's website, not the Microsoft Store.</span></li>
         <li><span>Connect the iPhone or iPad with a cable, open Sideloadly, drop the file in, sign in with your Apple ID and press <b>Start</b>.</span></li>
-        <li><span>On the device, open <b>Settings → General → VPN &amp; Device Management</b>, tap your Apple ID and choose <b>Trust</b>. Turn on <b>Developer Mode</b> if asked.</span></li>
+        <li><span>On the device, open <b>Settings</b>, then <b>General</b>, then <b>VPN &amp; Device Management</b>, tap your Apple ID and choose <b>Trust</b>. Turn on <b>Developer Mode</b> if asked.</span></li>
         <li><span>With a free Apple ID the app stops opening after 7 days: install it again the same way. Your library stays.</span></li>
       </ul>
     </div>
 
-    <!-- Cross-platform jump table. Always visible so any user can grab
-         the other format. Updated dynamically by JS — empty links
-         render as disabled placeholders until the release JSON loads. -->
+    <!-- Every file of the latest release. Links point at the releases page
+         until the release info loads, then at each file. -->
     <div class="card">
       <h3>Other downloads</h3>
-      <div style="display:flex;flex-direction:column;gap:8px">
-        <a id="altApk" class="alt" style="display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border:1px solid var(--border);border-radius:11px;text-decoration:none;color:var(--text);font-size:14px"
-           href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
-          <span><b>Android</b> · APK</span>
-          <span class="ch" id="altApkSize">—</span>
-        </a>
-        <a id="altMsi" class="alt" style="display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border:1px solid var(--border);border-radius:11px;text-decoration:none;color:var(--text);font-size:14px"
-           href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
-          <span><b>Windows</b> · MSI</span>
-          <span class="ch" id="altMsiSize">—</span>
-        </a>
-        <a id="altIpa" class="alt" style="display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border:1px solid var(--border);border-radius:11px;text-decoration:none;color:var(--text);font-size:14px"
-           href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
-          <span><b>iPhone &amp; iPad</b> · IPA</span>
-          <span class="ch" id="altIpaSize">—</span>
-        </a>
-        <div style="padding:11px 14px;border:1px solid var(--border);border-radius:11px;color:var(--muted);font-size:14px;display:flex;justify-content:space-between;align-items:center">
-          <span><b>Mac</b> · DMG</span>
-          <span class="ch">Coming soon</span>
-        </div>
+      <div class="alts">
+        <a class="alt" data-file="apk" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>Android</b> <span class="k">· TV, phone, tablet</span></span><span class="ch">—</span></a>
+        <a class="alt" data-file="exe" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>Windows</b> <span class="k">· installer</span></span><span class="ch">—</span></a>
+        <a class="alt" data-file="msi" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>Windows</b> <span class="k">· MSI, for all users</span></span><span class="ch">—</span></a>
+        <a class="alt" data-file="dmg" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>Mac</b> <span class="k">· DMG</span></span><span class="ch">—</span></a>
+        <a class="alt" data-file="appimage" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>Linux</b> <span class="k">· AppImage</span></span><span class="ch">—</span></a>
+        <a class="alt" data-file="deb" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>Linux</b> <span class="k">· .deb for Debian, Ubuntu</span></span><span class="ch">—</span></a>
+        <a class="alt" data-file="ipa" href="https://github.com/hexhoxhex/jobless_corner/releases/latest" rel="noopener">
+          <span><b>iPhone &amp; iPad</b> <span class="k">· IPA</span></span><span class="ch">—</span></a>
       </div>
-    </div>
-
-    <div class="card" id="verifyCard" style="display:none">
-      <h3>Verify (optional)</h3>
-      <div class="ch">SHA-256 of the APK — compare it after download if you like:</div>
-      <div class="sha" id="sha">—</div>
     </div>
 
     <div class="foot">
       On a TV? Open this page in the TV browser, or sideload with <b>adb install</b>.<br/>
-      <a id="iosHelp" href="?os=ios">iPhone or iPad? How to install</a><br/>
-      <a id="allReleases" href="https://github.com/hexhoxhex/jobless_corner/releases">All versions &amp; changelog</a>
+      <a href="?os=ios">iPhone or iPad? How to install</a><br/>
+      <a href="https://github.com/hexhoxhex/jobless_corner/releases">All versions &amp; changelog</a>
     </div>
   </div>
 
 <script>
   const REPO = "hexhoxhex/jobless_corner";
-  // Heuristic OS detection. Windows is the only desktop platform we
-  // ship right now (Mac DMG coming later) so anything matching Win* gets
-  // the MSI as the primary download; everything else defaults to APK
-  // (Android phones, Android TV browsers, fallback). userAgentData
-  // is the modern API; userAgent is the fallback for older browsers.
+
+  // Each platform: the file offered first, a second choice, and the words.
+  const PLATFORMS = {
+    android: { file: "apk", label: "Download for Android", req: "Android <b>8.0+</b>", pill: "Android TV & phone" },
+    windows: { file: "exe", alt: "msi", altLabel: "Or the MSI, to install for every user (needs admin)",
+               label: "Download for Windows", req: "Windows <b>10+</b>", pill: "Windows" },
+    mac:     { file: "dmg", label: "Download for Mac", req: "macOS <b>10.15+</b>", pill: "Mac" },
+    linux:   { file: "appimage", alt: "deb", altLabel: "Or the .deb for Debian and Ubuntu",
+               label: "Download for Linux", req: "64-bit <b>Linux</b>", pill: "Linux" },
+    ios:     { file: "ipa", label: "Download for iPhone & iPad", req: "iOS <b>16+</b>", pill: "iPhone & iPad" },
+  };
+
+  // Which release file is which, by name.
+  const FILES = {
+    apk: /\.apk$/i, exe: /setup\.exe$/i, msi: /\.msi$/i, dmg: /\.dmg$/i,
+    appimage: /\.appimage$/i, deb: /\.deb$/i, ipa: /\.ipa$/i,
+  };
+
   function detectOs() {
-    // ?os=ios (or windows, android) shows that platform's download and
-    // steps, e.g. from the "iPhone or iPad?" link on a PC.
+    // ?os=mac (or windows, linux, ios, android) shows that platform, e.g.
+    // from the "iPhone or iPad?" link on a PC.
     const asked = new URLSearchParams(location.search).get("os");
-    if (/^(ios|windows|android)$/.test(asked || "")) return asked;
+    if (asked && PLATFORMS[asked]) return asked;
     // iPhone/iPad first: iPadOS asks for desktop sites and says
     // "Macintosh", but a Mac has no touch screen.
-    const ua0 = navigator.userAgent || "";
-    if (/iPhone|iPad|iPod/i.test(ua0) || (/Macintosh/i.test(ua0) && navigator.maxTouchPoints > 1)) return "ios";
-    const uad = navigator.userAgentData;
-    if (uad && uad.platform) {
-      if (/windows/i.test(uad.platform)) return "windows";
-      if (/android/i.test(uad.platform)) return "android";
-      if (/mac/i.test(uad.platform))     return "mac";
-    }
     const ua = navigator.userAgent || "";
-    if (/Windows/i.test(ua) && !/Android/i.test(ua)) return "windows";
-    if (/Android/i.test(ua))                          return "android";
-    if (/Mac/i.test(ua))                              return "mac";
-    return "other";
+    if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
+    // Android before Linux: every Android browser says "Linux" too.
+    if (/Android/i.test(ua)) return "android";
+    const plat = (navigator.userAgentData && navigator.userAgentData.platform) || "";
+    if (/windows/i.test(plat) || /Windows/i.test(ua)) return "windows";
+    if (/mac/i.test(plat) || /Macintosh|Mac OS X/i.test(ua)) return "mac";
+    if (/CrOS/i.test(ua)) return "android";
+    if (/linux/i.test(plat) || /Linux|X11/i.test(ua)) return "linux";
+    return "android";
   }
 
-  function fmt(bytes) { return (bytes / 1e6).toFixed(1) + " MB"; }
+  const fmt = (bytes) => (bytes / 1e6).toFixed(1) + " MB";
+  const $ = (id) => document.getElementById(id);
 
-  function show(id, on) { document.getElementById(id).style.display = on ? "" : "none"; }
+  const os = detectOs();
+  const P = PLATFORMS[os];
+
+  // Words first, so the page is right before the release info arrives (the
+  // GitHub API can be rate-limited on a shared mobile address).
+  $("dlLabel").textContent = P.label;
+  $("osReq").innerHTML = P.req;
+  $("osPill").textContent = P.pill;
+  document.querySelectorAll("[data-os]").forEach((el) => { el.hidden = el.dataset.os !== os; });
 
   (async () => {
-    const os = detectOs();
-    // iPhone/iPad: swap to the iPhone file and steps at once, before the
-    // release info loads. The APK steps are wrong for them, and the
-    // GitHub API can be rate-limited on a shared mobile address.
-    if (os === "ios") {
-      document.getElementById("dlLabel").textContent = "Download for iPhone & iPad";
-      document.getElementById("osReq").innerHTML     = "iOS <b>16+</b>";
-      document.getElementById("osPill").textContent  = "● iPhone & iPad";
-      show("apkTip", false); show("ipaTip", true);
-      show("apkSteps", false); show("ipaSteps", true);
-      show("iosHelp", false);
-    }
     try {
       const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`,
         { headers: { "Accept": "application/vnd.github+json" } });
       if (!r.ok) return;
       const rel = await r.json();
-      if (rel.tag_name) document.getElementById("ver").textContent = rel.tag_name;
+      if (rel.tag_name) $("ver").textContent = rel.tag_name;
+      const assets = rel.assets || [];
+      const find = (kind) => assets.find((a) => FILES[kind].test(a.name));
 
-      const apk = (rel.assets || []).find(a => /\.apk$/i.test(a.name));
-      const msi = (rel.assets || []).find(a => /\.msi$/i.test(a.name));
-      const ipa = (rel.assets || []).find(a => /\.ipa$/i.test(a.name));
+      document.querySelectorAll("[data-file]").forEach((el) => {
+        const a = find(el.dataset.file);
+        if (!a) { el.hidden = true; return; }
+        el.href = a.browser_download_url;
+        el.querySelector(".ch").textContent = fmt(a.size);
+      });
 
-      // "Other downloads" card — always populated when assets exist.
-      if (apk) {
-        document.getElementById("altApk").href = apk.browser_download_url;
-        document.getElementById("altApkSize").textContent = fmt(apk.size);
+      const main = find(P.file);
+      if (main) {
+        $("dl").href = main.browser_download_url;
+        $("size").textContent = fmt(main.size);
       }
-      if (msi) {
-        document.getElementById("altMsi").href = msi.browser_download_url;
-        document.getElementById("altMsiSize").textContent = fmt(msi.size);
-      }
-      if (ipa) {
-        document.getElementById("altIpa").href = ipa.browser_download_url;
-        document.getElementById("altIpaSize").textContent = fmt(ipa.size);
-      }
-
-      // Primary button + install steps card swap based on detected OS.
-      // Windows users seeing the page for the first time get the MSI as
-      // the headline action; everyone else keeps the APK default.
-      if (os === "windows" && msi) {
-        document.getElementById("dl").href      = msi.browser_download_url;
-        document.getElementById("dlLabel").textContent = "Download for Windows";
-        document.getElementById("size").textContent    = fmt(msi.size);
-        document.getElementById("osReq").innerHTML     = "Windows <b>10+</b>";
-        document.getElementById("osPill").textContent  = "● Windows desktop";
-        document.getElementById("apkTip").style.display   = "none";
-        document.getElementById("msiTip").style.display   = "";
-        document.getElementById("apkSteps").style.display = "none";
-        document.getElementById("msiSteps").style.display = "";
-      } else if (os === "ios") {
-        if (ipa) {
-          document.getElementById("dl").href          = ipa.browser_download_url;
-          document.getElementById("size").textContent = fmt(ipa.size);
-        }
-      } else if (apk) {
-        document.getElementById("dl").href      = apk.browser_download_url;
-        document.getElementById("size").textContent = fmt(apk.size);
+      const second = P.alt && find(P.alt);
+      if (second) {
+        $("dl2").href = second.browser_download_url;
+        $("dl2").textContent = `${P.altLabel} · ${fmt(second.size)}`;
+        $("dl2").hidden = false;
       }
     } catch (e) {}
   })();
