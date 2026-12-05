@@ -97,6 +97,18 @@ object LeagueCatalog {
     @Volatile private var custom: List<League> = emptyList()
     @Volatile private var loaded = false
 
+    /**
+     * A dash as a space, for comparing competition names. The feed wrote
+     * "England - Premier League" and now writes "England Premier League"
+     * (2026-12-05, every league), and the patterns all had the dash: no
+     * Premier League, La Liga, Bundesliga, Serie A or Ligue 1 match was
+     * recognised, so none reached the home "Live now" row (it showed two
+     * motor races during Chelsea v Liverpool) or its league heading.
+     * A pattern's leading space (" mls") is kept.
+     */
+    fun loose(s: String): String = s.replace('-', ' ').replace(MULTI_SPACE, " ")
+    private val MULTI_SPACE = Regex(" {2,}")
+
     /** Strip flags, emoji and punctuation so matching is about the words. */
     fun normalise(s: String): String {
         val sb = StringBuilder(s.length)
@@ -183,10 +195,10 @@ object LeagueCatalog {
     fun leagueFor(competition: String): League? {
         if (competition.isBlank()) return null
         ensureLoaded()
-        val comp = normalise(competition)
-        if (comp.isEmpty()) return null
+        val comp = loose(normalise(competition))
+        if (comp.isBlank()) return null
         fun List<League>.match() = firstOrNull { league ->
-            league.patterns.any { it.isNotBlank() && comp.contains(it) }
+            league.patterns.any { it.isNotBlank() && comp.contains(loose(it)) }
         }
         return custom.match() ?: BUILT_IN.takeUnless { NOT_BUILT_IN.containsMatchIn(comp) }?.match()
     }

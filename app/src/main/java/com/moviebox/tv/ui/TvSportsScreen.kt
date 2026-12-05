@@ -250,15 +250,28 @@ internal fun liveNowOf(events: List<Classified>, nowSec: Long): List<Classified>
 internal fun homeLiveOf(events: List<Classified>, nowSec: Long): List<Classified> {
     val live = liveNowOf(events, nowSec).filter { it.primary != null }
     val picked = live.mapNotNull { c -> homeTier(c)?.let { it to c } }
+        // The schedule keeps an event "live" for hours, so long ones aren't
+        // cut short; a football match is over two hours in. Chelsea v
+        // Liverpool led the row at "LIVE 150'", 40 minutes after full time
+        // (2026-12-05). Still in the guide; just not the first thing here.
+        .filterNot { (_, c) ->
+            c.sport == SportCatalog.FOOTBALL &&
+                c.e.startUnix?.let { nowSec - it > HOME_FOOTBALL_MAX_SEC } == true
+        }
         .sortedWith(
+            // Within a tier, the latest kick-off first: what just started is
+            // what people are looking for.
             compareBy<Pair<Int, Classified>> { it.first }
-                .thenBy { it.second.e.startUnix ?: Long.MAX_VALUE },
+                .thenByDescending { it.second.e.startUnix ?: 0L },
         )
         .map { it.second }
     return picked.ifEmpty { live.take(HOME_FALLBACK) }
 }
 
 private const val HOME_FALLBACK = 6
+
+/** 90 minutes, half-time and stoppage time, with some to spare. */
+private const val HOME_FOOTBALL_MAX_SEC = 125 * 60L
 
 /** Best first. The UEFA one only: "CAF Champions League" (and a judo
  *  "Champions League") also carry the words. */
@@ -281,11 +294,15 @@ private val HOME_NOT = Regex(
 private val TOP_RACING = Regex("formula 1|\\bf1\\b|motogp|moto gp")
 
 private fun homeTier(c: Classified): Int? {
-    val t = LeagueCatalog.normalise(c.e.title)
+    // Dashes as spaces: the feed dropped them ("England Premier League"),
+    // and no big league matched any more (see LeagueCatalog.loose).
+    val t = LeagueCatalog.loose(LeagueCatalog.normalise(c.e.title))
     if (HOME_NOT.containsMatchIn(t)) return null
     return when (c.sport) {
         SportCatalog.FOOTBALL ->
-            HOME_COMPETITIONS.firstOrNull { (keys, _) -> keys.any { t.contains(it) } }?.second
+            HOME_COMPETITIONS.firstOrNull { (keys, _) ->
+                keys.any { t.contains(LeagueCatalog.loose(it)) }
+            }?.second
         "Motor sports" -> if (TOP_RACING.containsMatchIn(t)) 6 else 7
         "Esports" -> 7
         else -> null
