@@ -927,6 +927,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          *  path skips this entirely. */
         const val AUTO_SWITCH_FAILED_COOLDOWN_MS = 90 * 1000L
 
+        /** Fresh restarts of one stuck live channel allowed in
+         *  [LIVE_RESTART_WINDOW_MS] (see restartStuckLive). */
+        const val LIVE_RESTART_MAX = 2
+        const val LIVE_RESTART_WINDOW_MS = 10 * 60 * 1000L
+
         /** Probes to run when a stall forces a decision with no fresh
          *  measurements. Bounded so recovery stays quick. */
         const val AUTO_SWITCH_PROBE_LIMIT = 6
@@ -1610,6 +1615,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** True while an automatic switch is starting a channel, so playChannel
      *  doesn't mistake it for the viewer's own pick. */
     @Volatile private var switchingAutomatically = false
+
+    /** Fresh restarts of a stuck live channel: (channel, when). */
+    private val liveRestarts = mutableListOf<Pair<String, Long>>()
+
+    /**
+     * The live player is stuck and putting it back in place didn't help:
+     * start the channel again from scratch, as the viewer would.
+     *
+     * Astro Grandstand, 2026-12-05: after an automatic switch the player
+     * never got its first picture. Its playlist answered every 2 s, but the
+     * re-prepare put it back in the same spot twice ("anchored 32s behind
+     * window"), switching was held back for minutes, and it ended on "This
+     * channel's source is down". Starting the match again played in 5 s.
+     *
+     * At most [LIVE_RESTART_MAX] times per channel in [LIVE_RESTART_WINDOW_MS];
+     * returns false when spent, so the caller's own handling carries on.
+     */
+    fun restartStuckLive(reason: String): Boolean {
+        val ch = _state.value.currentLiveChannel ?: return false
+        if (_state.value.play?.isLive != true) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(liveRestarts) {
+            liveRestarts.removeAll { it.first != ch.id || now - it.second > LIVE_RESTART_WINDOW_MS }
+            if (liveRestarts.size >= LIVE_RESTART_MAX) {
+                android.util.Log.w(
+                    "LiveDiag",
+                    "VM RESTART ch=${ch.id} not again (${liveRestarts.size} in " +
+                        "${LIVE_RESTART_WINDOW_MS / 60_000} min) — $reason",
+                )
+                return false
+            }
+            liveRestarts.add(ch.id to now)
+        }
+        android.util.Log.w("LiveDiag", "VM RESTART ch=${ch.id} from scratch — $reason")
+        com.moviebox.tv.data.live.LiveStatus.note("Restarting the stream…")
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            if (_state.value.currentLiveChannel?.id != ch.id) return@launch
+            switchingAutomatically = true
+            try { playChannel(ch) } finally { switchingAutomatically = false }
+        }
+        return true
+    }
 
     init {
         // A feed seen broken while playing (the proxy saw it repeat chunks,

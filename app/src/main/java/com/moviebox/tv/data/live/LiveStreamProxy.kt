@@ -1598,9 +1598,30 @@ class LiveStreamProxy(
                 "text/plain", "resolver unavailable",
             )
         // Background refresh if we're past the soft TTL — keeps the next
-        // fetch landing on a still-fresh token.
-        if (System.currentTimeMillis() - entry.resolvedAtMs > REFRESH_AT_MS) {
-            scope.launch { refreshCache(channelId) }
+        // fetch landing on a still-fresh token. A server whose links were
+        // seen to expire sooner (see LinkLifetime) is renewed before that.
+        // Quietly: a renewal is not something to tell the viewer about, and
+        // one at a time, a minute apart if it fails.
+        val linkAge = System.currentTimeMillis() - entry.resolvedAtMs
+        val renewAfter = LinkLifetime.renewAfterMs(hostOf(entry.innerUrl))
+            ?.coerceAtMost(REFRESH_AT_MS) ?: REFRESH_AT_MS
+        if (linkAge > renewAfter) {
+            val now = System.currentTimeMillis()
+            val last = lastRenewAt[channelId] ?: 0L
+            if (now - last > RENEW_RETRY_MS) {
+                lastRenewAt[channelId] = now
+                Log.i(DIAG, "PROXY ch=$channelId RENEW link after ${linkAge / 1000}s " +
+                    "(renew at ${renewAfter / 1000}s) host=${hostOf(entry.innerUrl)}")
+                startRenewal(channelId, "before it expires")
+            }
+        }
+        // Its link expired and a fresh one is on its way: the old one only
+        // answers 403, so the player gets the playlist it already has and
+        // plays on from its cushion meanwhile.
+        expiredLinks[channelId]?.let { (url, _) ->
+            if (url == entry.innerUrl && renewing.containsKey(channelId)) {
+                servePrevious(channelId)?.let { return it }
+            }
         }
 
         val state = innerState.getOrPut(channelId) { InnerState() }
@@ -1678,17 +1699,31 @@ class LiveStreamProxy(
 
         var lastResponseCode: Int? = null
         var lastWasAuthDead = false
+        var expiredRenewal = false
         var noAnswer = 0
         var lastWasUnreachable = false
         for (attempt in 1..MAX_INNER_RETRIES) {
             val tAttempt = System.currentTimeMillis()
-            val r = runCatching { fetchUpstreamInner(entry.innerUrl) }
+            val r = if (debugRefuseNext == channelId) {
+                debugRefuseNext = null
+                Log.w(DIAG, "PROXY ch=$channelId playlist answered 403 for a test")
+                runCatching {
+                    okhttp3.Response.Builder()
+                        .request(Request.Builder().url(entry.innerUrl).build())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(403).message("refused for a test")
+                        .build() to ""
+                }
+            } else runCatching { fetchUpstreamInner(entry.innerUrl) }
             state.lastInnerFetchDurationMs = System.currentTimeMillis() - tAttempt
             val resp = r.getOrNull()
             if (resp != null && resp.first.isSuccessful) {
                 state.consecutive5xx = 0
+                // A renewed link to the same playlist (same address, new
+                // token) is the same source: its numbering and chunk names
+                // carry straight on, nothing to splice.
                 val sourceChanged = state.lastServedFrom != null &&
-                    state.lastServedFrom != entry.innerUrl
+                    !sameStream(state.lastServedFrom!!, entry.innerUrl)
                 val crossingBoundary = state.rotationPending || sourceChanged
 
                 // Discontinuity-suppression: if we just crossed a sibling
@@ -1831,6 +1866,35 @@ class LiveStreamProxy(
                 lastResponseCode = resp.first.code
                 com.moviebox.tv.debug.Telemetry.onHttpError(resp.first.code, entry.innerUrl)
                 lastWasAuthDead = resp.first.code in listOf(401, 403, 410)
+                // A link that has been playing for a while and is now
+                // refused has expired; the route that gave it is fine and
+                // gives a fresh one (see LinkLifetime). Blaming the route
+                // here put the only working route aside for 20 min and lost
+                // the match (2026-12-05).
+                val linkAge = System.currentTimeMillis() - entry.resolvedAtMs
+                if (lastWasAuthDead &&
+                    // A ban says when to come back; that isn't an expiry.
+                    resp.first.header("Retry-After") == null &&
+                    renewFailedFor[channelId] != entry.innerUrl &&
+                    state.lastServedFrom?.let { sameStream(it, entry.innerUrl) } == true &&
+                    state.goodSinceMs > 0L &&
+                    linkAge >= LinkLifetime.MIN_EXPIRY_MS
+                ) {
+                    val host = hostOf(entry.innerUrl)
+                    LinkLifetime.noteExpired(host, linkAge)
+                    Log.w(DIAG, "PROXY ch=$channelId link EXPIRED after ${linkAge / 1000}s " +
+                        "(HTTP ${resp.first.code}) host=$host — fresh link from the same route")
+                    // Renew in the background, patiently (the site can take
+                    // 20 s to answer: 2026-12-05 17:35 it didn't take a
+                    // connection for 30 s), while the player plays on from
+                    // the playlist it has. Asking in line made the player
+                    // wait on the lookup and get an error when it ran out.
+                    expiredLinks[channelId] = entry.innerUrl to System.currentTimeMillis()
+                    startRenewal(channelId, "expired")
+                    servePrevious(channelId)?.let { return it }
+                    expiredRenewal = true
+                    break
+                }
                 if (lastWasAuthDead) {
                     // Tell the resolver this CDN is handing back dead
                     // tokens for this channel. After AVOID_AFTER_FAILURES
@@ -1879,8 +1943,17 @@ class LiveStreamProxy(
                 "5xxRun=${state.consecutive5xx} " +
                 "fromHost=${hostOf(entry.innerUrl)}")
             cache.remove(channelId)
-            val refreshed = runBlocking { refreshCache(channelId) }
+            val refreshed = runBlocking { refreshCache(channelId, announce = !expiredRenewal) }
             if (refreshed != null && refreshed.innerUrl != entry.innerUrl) {
+                // A fresh link to the same playlist: serve it the normal way
+                // (chunks through us, hold-back, the kept window). The raw
+                // body below hands the player the server's own chunk
+                // addresses and drops the window it was playing in.
+                if (allowRotate && sameStream(refreshed.innerUrl, entry.innerUrl)) {
+                    Log.i(DIAG, "PROXY ch=$channelId RENEWED same stream " +
+                        "host=${hostOf(refreshed.innerUrl)}")
+                    return handleInner(channelId, allowRotate = false)
+                }
                 runCatching { fetchUpstreamInner(refreshed.innerUrl) }
                     .getOrNull()
                     ?.takeIf { it.first.isSuccessful }
@@ -1904,9 +1977,19 @@ class LiveStreamProxy(
                         history.remove(channelId)
                         lastServed.remove(channelId)
                         noteServedStart(channelId, servedBody)
+                        // Chunks through us, as on every other path: handed
+                        // over raw, they went to the server without our
+                        // headers (or, if relative, to us under /inner/).
+                        val rewritten = withHoldBack(
+                            rewriteSegmentUrls(
+                                body = servedBody, channelId = channelId,
+                                baseUrl = refreshed.innerUrl,
+                            ),
+                        )
+                        lastServed[channelId] = rewritten
                         return NanoHTTPD.newFixedLengthResponse(
                             NanoHTTPD.Response.Status.OK,
-                            "application/vnd.apple.mpegurl", servedBody,
+                            "application/vnd.apple.mpegurl", rewritten,
                         )
                     }
                 // Resolver swap happened but the new URL also failed right
@@ -1983,6 +2066,12 @@ class LiveStreamProxy(
     private fun hostOf(url: String): String =
         runCatching { url.substringAfter("//").substringBefore('/') }
             .getOrDefault("?")
+
+    /** Two links to the same playlist on the same server, differing only in
+     *  their token (`…/hls/k5ain40fwo2ja.m3u8?s=…&e=…`). */
+    private fun sameStream(a: String, b: String): Boolean =
+        a.substringBefore('?').substringBefore('#') ==
+            b.substringBefore('?').substringBefore('#')
 
     /** Build an outbound request matching what Cloudflare-fronted CDNs
      *  (xameleon, vinix) expect from a real browser tab. Missing the
@@ -2740,6 +2829,65 @@ class LiveStreamProxy(
     /** Wall-clock until which we stop re-resolving a dead source. */
     private val sourceDownUntil = ConcurrentHashMap<String, Long>()
 
+    /** When each channel's link was last renewed in the background. */
+    private val lastRenewAt = ConcurrentHashMap<String, Long>()
+
+    /** Channels whose link is being renewed right now (since when). */
+    private val renewing = ConcurrentHashMap<String, Long>()
+
+    /** A channel's link that expired while playing, and when. */
+    private val expiredLinks = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    /** A link whose renewal failed: its refusals go back to the old
+     *  handling (blame the route, try another). */
+    private val renewFailedFor = ConcurrentHashMap<String, String>()
+
+    /**
+     * Fetch a fresh link for [channelId] in the background: [RENEW_TRIES]
+     * tries of up to [RENEW_BUDGET_MS] each, one renewal per channel at a
+     * time. The cache entry is replaced only when a new link is in hand, so
+     * until then everything goes on as before.
+     */
+    private fun startRenewal(channelId: String, why: String) {
+        val t0 = System.currentTimeMillis()
+        if (renewing.putIfAbsent(channelId, t0) != null) return
+        scope.launch {
+            val old = cache[channelId]?.innerUrl
+            try {
+                repeat(RENEW_TRIES) { n ->
+                    val fresh = runCatching {
+                        refreshCache(channelId, budgetMs = RENEW_BUDGET_MS, announce = false)
+                    }.getOrNull()
+                    // Looked up and answering since this renewal began. It
+                    // may be the same link: the site hands one session out
+                    // again for a while, and a link that answers now is good.
+                    if (fresh != null && fresh.resolvedAtMs >= t0) {
+                        Log.i(DIAG, "PROXY ch=$channelId RENEWED ($why) in " +
+                            "${System.currentTimeMillis() - t0}ms try=${n + 1} " +
+                            "host=${hostOf(fresh.innerUrl)}")
+                        renewFailedFor.remove(channelId)
+                        expiredLinks.remove(channelId)
+                        return@launch
+                    }
+                    if (n + 1 < RENEW_TRIES) kotlinx.coroutines.delay(3_000)
+                }
+                if (old != null) renewFailedFor[channelId] = old
+                Log.w(DIAG, "PROXY ch=$channelId RENEW failed ($why) after " +
+                    "${System.currentTimeMillis() - t0}ms")
+            } finally {
+                renewing.remove(channelId)
+            }
+        }
+    }
+
+    /** The playlist this channel's player last got, served again. */
+    private fun servePrevious(channelId: String): NanoHTTPD.Response? {
+        val body = lastServed[channelId] ?: return null
+        return NanoHTTPD.newFixedLengthResponse(
+            NanoHTTPD.Response.Status.OK, "application/vnd.apple.mpegurl", body,
+        )
+    }
+
     /** Re-resolve donis for this channel; populate the cache. Serialized
      *  per-channel via a Mutex so two concurrent refreshes don't double-fire
      *  donis. */
@@ -3229,6 +3377,9 @@ class LiveStreamProxy(
         @Volatile var debugSlowHost: String? = null
         /** Test hook: measure hosts on every probe instead of reusing a reading. */
         @Volatile var debugProbeFresh = false
+        /** Test hook (/api/debug/linklife?refuse=): the channel whose next
+         *  playlist request is answered 403, as when its link expires. */
+        @Volatile var debugRefuseNext: String? = null
 
         /**
          * Rendition ceiling for live, applied where the choice actually
@@ -3298,6 +3449,13 @@ class LiveStreamProxy(
          *  Donis tokens live ~60 min; refreshing at 40 min keeps a safe
          *  20-minute window of validity on every cache update. */
         private const val REFRESH_AT_MS: Long = 40L * 60 * 1000
+        /** A background renewal that came back empty is tried again after
+         *  this long, not on every playlist request. */
+        private const val RENEW_RETRY_MS: Long = 60_000
+        /** One renewal try may take this long: the cast route answers in
+         *  3-9 s, but its site sometimes takes 20 s to accept a connection. */
+        private const val RENEW_BUDGET_MS: Long = 30_000
+        private const val RENEW_TRIES: Int = 2
         /** Minimum spacing between consecutive resolves for the same
          *  channel. Stops us from hammering donis if multiple requests
          *  race on a stale cache. */

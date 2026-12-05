@@ -799,6 +799,7 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                         com.moviebox.tv.data.live.FeedRanker.markBroken(it, why)
                     }
                 },
+                onLiveStuck = { why -> vm.restartStuckLive(why) },
                 onCodecFlapping = {
                     state.currentLiveChannel?.id?.let {
                         vm.markChannelAsCodecFlapping(it)
@@ -2127,6 +2128,9 @@ private fun VideoPlayer(
     /** The live feed plays badly in a way no connection can fix (its audio
      *  timing is broken). [why] is said to the viewer. */
     onFeedBroken: (why: String) -> Unit = {},
+    /** The live player is stuck and re-preparing it in place didn't help.
+     *  Returns true when the channel is being started again from scratch. */
+    onLiveStuck: (reason: String) -> Boolean = { false },
     /** Fired the first time AUDIO_TRACK_INIT_FAILED hits on a live
      *  channel. Caller is expected to mark the channel as needing
      *  tunneling OFF and bump a rebuild revision; the next prepare
@@ -2155,6 +2159,7 @@ private fun VideoPlayer(
     val fatalLiveState = rememberUpdatedState(onFatalLiveError)
     val stabilisingState = rememberUpdatedState(onStabilising)
     val feedBrokenState = rememberUpdatedState(onFeedBroken)
+    val liveStuckState = rememberUpdatedState(onLiveStuck)
     val prefetchState = rememberUpdatedState(prefetchAhead)
     // Live audio re-alignments (see onAudioSinkError below), per channel.
     val audioJumps = remember { mutableListOf<Long>() }
@@ -2184,6 +2189,9 @@ private fun VideoPlayer(
     // first stopped advancing. Both reset per channel session.
     var stallLastPos by remember(mediaUrl) { mutableStateOf(Long.MIN_VALUE) }
     var stallSameSince by remember(mediaUrl) { mutableStateOf(0L) }
+    // Deep-stall re-prepares since the live player last played; a second
+    // one means re-preparing in place doesn't help (see onLiveStuck).
+    var stuckRecoveries by remember(mediaUrl) { mutableStateOf(0) }
     var liveOffsetLogTick by remember(mediaUrl) { mutableStateOf(0) }
     // VOD stall watchdog state (see the else-branch of the 1 s tick).
     var vodStallLastPos by remember(mediaUrl) { mutableStateOf(Long.MIN_VALUE) }
@@ -3156,23 +3164,38 @@ private fun VideoPlayer(
                 // that was about to play.
                 val playingFromBuffer = exo.isPlaying && exo.totalBufferedDuration > 5_000
                 if (dur > 0 && pos < -STALE_FATAL_MS && !playingFromBuffer) {
+                    stuckRecoveries += 1
                     android.util.Log.w(
                         "LiveDiag",
                         "PLAYER STALL_RECOVERY pos=$pos dur=$dur " +
-                            "(anchored ${-pos / 1000}s behind window) — re-prepare",
+                            "(anchored ${-pos / 1000}s behind window) " +
+                            "state=${exo.playbackState} loading=${exo.isLoading} " +
+                            "buffered=${exo.totalBufferedDuration} " +
+                            "bufferedPos=${exo.bufferedPosition} " +
+                            "frames=${exo.videoDecoderCounters?.renderedOutputBufferCount} " +
+                            "try=$stuckRecoveries — re-prepare",
                     )
                     // Record this hard stall — a cluster of these means
                     // the connection can't sustain the channel's bitrate.
                     val nowMs = SystemClock.elapsedRealtime()
                     bandwidthStalls.removeAll { nowMs - it > BANDWIDTH_WINDOW_MS }
                     bandwidthStalls.add(nowMs)
-                    runCatching {
-                        exo.seekToDefaultPosition()
-                        exo.prepare()
+                    // Re-preparing already put it back in this spot once:
+                    // start the channel again instead of a third time.
+                    val restarted = stuckRecoveries >= 2 &&
+                        liveStuckState.value("re-prepared and still stuck ${-pos / 1000}s behind")
+                    if (restarted) {
+                        stuckRecoveries = 0
+                    } else {
+                        runCatching {
+                            exo.seekToDefaultPosition()
+                            exo.prepare()
+                        }
                     }
                     stallLastPos = Long.MIN_VALUE
                     stallSameSince = 0L
                 } else if (exo.isPlaying && dur > 0) {
+                    stuckRecoveries = 0
                     // (b) — stall while playing. Track position across
                     // ticks; if it hasn't advanced for STALL_MS, recover.
                     val now = SystemClock.elapsedRealtime()
@@ -3632,6 +3655,17 @@ private fun VideoPlayer(
                 )
                 if (liveState.value) {
                     val cause = error.cause
+                    // ExoPlayer gave up waiting: it buffered, stopped loading
+                    // and never started (Astro Grandstand, 2026-12-05, ended
+                    // on "source is down" with its playlist answering fine).
+                    // A fresh start of the channel is what works.
+                    if (cause is IllegalStateException &&
+                        cause.message.orEmpty().contains("stuck buffering") &&
+                        liveStuckState.value("player stuck buffering and not loading")
+                    ) {
+                        stuckRecoveries = 0
+                        return
+                    }
                     // BEHIND_LIVE_WINDOW: the player drifted further behind
                     // the live edge than the manifest covers (typical on
                     // slow CDN siblings — kolis often does ~1 s playlist

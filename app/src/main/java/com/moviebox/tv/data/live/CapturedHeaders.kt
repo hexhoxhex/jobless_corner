@@ -30,6 +30,8 @@ object CapturedHeaders {
     private data class Entry(
         val headers: Map<String, String>,
         val capturedAtMs: Long,
+        /** Last time a request used these. The TTL runs from here. */
+        val usedAtMs: Long = capturedAtMs,
     )
 
     private val byHost = ConcurrentHashMap<String, Entry>()
@@ -53,9 +55,20 @@ object CapturedHeaders {
     fun headersFor(host: String): Map<String, String>? {
         val key = host.lowercase()
         val entry = byHost[key] ?: return null
-        if (System.currentTimeMillis() - entry.capturedAtMs > ENTRY_TTL_MS) {
-            byHost.remove(key)
+        val now = System.currentTimeMillis()
+        // Counted from the last use, not from the capture. Counted from the
+        // capture, every stream that needed them lost them 15 min in, mid-
+        // play: its playlist went out with our defaults (an old Chrome name,
+        // dlhd.st as referer), the cast route's server refuses those, and the
+        // link is signed for the exact browser name that fetched its page.
+        // Every match on that route died at 15:00 (2026-12-05).
+        if (now - entry.usedAtMs > ENTRY_TTL_MS) {
+            byHost.remove(key, entry)
             return null
+        }
+        if (now - entry.usedAtMs > TOUCH_EVERY_MS) {
+            // Only if nothing newer was recorded meanwhile.
+            byHost.replace(key, entry, entry.copy(usedAtMs = now))
         }
         return entry.headers
     }
@@ -73,9 +86,12 @@ object CapturedHeaders {
         "accept-encoding",
     )
 
-    /** 15 min. Signed URLs from these CDNs live ~1 h, but per-session
-     *  bot-management state can rotate faster. 15 min balances "fresh
-     *  enough to still be trusted" with "long enough that the WebView
-     *  cost pays off across a whole channel-watching session". */
+    /** 15 min without use. Signed URLs from these CDNs live ~1 h, but per-
+     *  session bot-management state can rotate faster; a set nobody has
+     *  used for this long belongs to a player page that is gone. While a
+     *  stream uses it, it stays (see [headersFor]). */
     private const val ENTRY_TTL_MS: Long = 15L * 60 * 1000
+
+    /** Note a use at most this often: chunks ask several times a second. */
+    private const val TOUCH_EVERY_MS: Long = 30_000
 }

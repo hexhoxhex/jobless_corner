@@ -1077,6 +1077,31 @@ class RemoteServer(
                 }
             }
 
+            // Link lifetimes learned per server family (see LinkLifetime).
+            // POST host=&ms= sets one (ms=0 forgets it); refuse=<channel>
+            // answers that channel's next playlist request 403, as when its
+            // link expires.
+            uri == "/api/debug/linklife" && method == Method.POST -> {
+                if (!RemoteAccess.isSuperuser(dev)) {
+                    newFixedLengthResponse(
+                        Response.Status.FORBIDDEN, "application/json",
+                        "{\"error\":\"Superuser only\"}",
+                    )
+                } else {
+                    p("host")?.takeIf { it.isNotBlank() }?.let { host ->
+                        com.moviebox.tv.data.live.LinkLifetime.setForTest(
+                            host, p("ms")?.toLongOrNull() ?: 0L,
+                        )
+                    }
+                    p("refuse")?.takeIf { it.isNotBlank() }?.let {
+                        com.moviebox.tv.data.live.LiveStreamProxy.debugRefuseNext = it
+                    }
+                    json(JSONObject(com.moviebox.tv.data.live.LinkLifetime.snapshot()).toString())
+                }
+            }
+            uri == "/api/debug/linklife" ->
+                json(JSONObject(com.moviebox.tv.data.live.LinkLifetime.snapshot()).toString())
+
             // Tests for the polite failure rules: hold= acts as if that server
             // asked us to wait s seconds (s=0 releases it); missing= makes that
             // host's chunks come back 404, as after a format change.
