@@ -423,7 +423,14 @@ async function captureRoute(
  *  already tried for this channel (a failover asks for the next one). */
 export async function resolveChannel(
   channelId: string,
-  opts: { signal?: AbortSignal; skip?: string[]; log?: (m: string) => void; onRoute?: (route: string) => void } = {},
+  opts: {
+    signal?: AbortSignal;
+    skip?: string[];
+    /** Ask this route only (a fresh link for a stream that is playing). */
+    only?: string;
+    log?: (m: string) => void;
+    onRoute?: (route: string) => void;
+  } = {},
 ): Promise<LiveStream> {
   const started = Date.now();
   const deferred: Deferred[] = [];
@@ -469,6 +476,7 @@ export async function resolveChannel(
   // player costs two page loads (one, once its player page is known).
   for (const route of routeOrder(channelId)) {
     if (opts.skip?.includes(route)) continue;
+    if (opts.only && route !== opts.only) continue;
     if (Date.now() - started > BUDGET_MS) break;
     const known = mem.pathHost[route];
     if (known && isRefusing(known)) {

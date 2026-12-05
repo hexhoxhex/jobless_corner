@@ -86,6 +86,12 @@ function LiveWatch() {
         attached.current?.destroy();
         attached.current = await attachLive(video.current!, s, {
           onLog: log,
+          // Its server's links expire (the cast route's after 15 min): a fresh
+          // one from the same route, while the picture carries on.
+          renewLink: (signal) =>
+            resolveChannel(id, { signal, only: s.route, log })
+              .then((fresh) => fresh.url)
+              .catch(() => null),
           onFatal: (reason) => {
             console.warn(`live ${id} on ${s.route}: ${reason}`);
             // A route gets one fresh start (new token, new playlist: cheap

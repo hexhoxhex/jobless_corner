@@ -13,6 +13,7 @@
 import Hls, { type ErrorData, type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from "hls.js";
 import { ensureRelay, hostOf, relayUrl } from "../net/relay";
 import { noteSlow, renewToken, type LiveStream } from "./resolver";
+import { MIN_EXPIRY_MS, noteExpired, renewAfterMs } from "./linkLife";
 
 export type LiveEvents = {
   onLog?(m: string): void;
@@ -21,7 +22,14 @@ export type LiveEvents = {
   /** Plays, but its server can't deliver chunks as fast as they play: the
    *  caller may look for a faster route (this one keeps playing meanwhile). */
   onSlow?(reason: string): void;
+  /** A fresh link to this stream from the same route, or null. Asked a little
+   *  before the server's links expire (see linkLife), and when a playlist
+   *  that has been playing is refused; the picture carries on meanwhile. */
+  renewLink?(signal: AbortSignal): Promise<string | null>;
 };
+
+/** The same playlist on the same server, whatever its token. */
+const pathOf = (u: string) => u.split(/[?#]/)[0];
 
 export type LiveAttached = { destroy(): void; hls: Hls };
 
@@ -58,12 +66,67 @@ export async function attachLive(video: HTMLVideoElement, stream: LiveStream, ev
     }
   }
 
+  // The newest link to this stream's playlist, and when it was handed out.
+  let playlistUrl = stream.url;
+  let linkAt = Date.now();
+  let renewing: Promise<boolean> | null = null;
+  let lifeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const renewLink = (why: string): Promise<boolean> => {
+    if (!ev.renewLink) return Promise.resolve(false);
+    if (renewing) return renewing;
+    ev.onLog?.(`renewing the link (${why})`);
+    renewing = ev
+      .renewLink(ac.signal)
+      .then((url) => {
+        if (ac.signal.aborted || !url) return false;
+        if (pathOf(url) !== pathOf(stream.url)) {
+          ev.onLog?.("the renewal named a different stream");
+          return false;
+        }
+        playlistUrl = url;
+        linkAt = Date.now();
+        ev.onLog?.(`link renewed (${host})`);
+        scheduleLife();
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        renewing = null;
+      });
+    return renewing;
+  };
+  // Renew ahead of a lifetime this server has shown before.
+  const scheduleLife = () => {
+    if (lifeTimer) clearTimeout(lifeTimer);
+    const after = renewAfterMs(host);
+    if (after == null || !ev.renewLink) return;
+    lifeTimer = setTimeout(() => void renewLink("before it expires"), Math.max(10_000, after - (Date.now() - linkAt)));
+  };
+  scheduleLife();
+  /** The playlist was refused. A link that has been playing for a while has
+   *  expired: learn the lifetime and renew it. False when that isn't it. */
+  let expiryNoted = false;
+  const expired = (code: number | undefined): boolean => {
+    if ((code !== 401 && code !== 403) || !ev.renewLink) return false;
+    const age = Date.now() - linkAt;
+    if (age < MIN_EXPIRY_MS) return false;
+    if (!expiryNoted) {
+      expiryNoted = true;
+      noteExpired(host, age);
+      ev.onLog?.(`the link expired after ${Math.round(age / 1000)} s`);
+    }
+    return true;
+  };
+
   const hls = new Hls({
     loader: LiveLoader as unknown as typeof Hls.DefaultConfig.loader,
     xhrSetup: (xhr, u) => {
       // Chunks in parallel pieces: some live servers trickle each connection.
       const chunk = !/\.m3u8(\?|#|$)/i.test(u);
-      xhr.open("GET", relayUrl(withToken(u), stream.headers, { pieces: chunk }), true);
+      // The playlist always from its newest link.
+      const target = !chunk && pathOf(u) === pathOf(stream.url) ? playlistUrl : u;
+      xhr.open("GET", relayUrl(withToken(target), stream.headers, { pieces: chunk }), true);
     },
     liveSyncDurationCount: 2,
     liveMaxLatencyDurationCount: 6,
@@ -139,6 +202,19 @@ export async function attachLive(video: HTMLVideoElement, stream: LiveStream, ev
     const playlistRefused =
       (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR) &&
       (code === 401 || code === 403);
+    if (playlistRefused && expired(code)) {
+      // The link expired, not the route: a fresh one carries on.
+      void renewLink("it was refused").then((ok) => {
+        if (ac.signal.aborted) return;
+        if (ok) {
+          expiryNoted = false;
+          hls.startLoad(-1);
+        } else {
+          ev.onFatal?.(`the server refused the playlist (HTTP ${code})`);
+        }
+      });
+      return;
+    }
     if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !playlistRefused) {
       const now = Date.now();
       while (jumps.length && now - jumps[0] > 60_000) jumps.shift();
@@ -180,6 +256,14 @@ export async function attachLive(video: HTMLVideoElement, stream: LiveStream, ev
   });
   hls.on(Hls.Events.ERROR, (_e, data: ErrorData) => {
     if (data.fatal) return;
+    // The first refusal of an expired link: renew while hls.js retries, so
+    // its next try already goes to the new link.
+    if (data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR && expired(data.response?.code)) {
+      void renewLink("it was refused").then((ok) => {
+        if (ok) expiryNoted = false;
+      });
+      return;
+    }
     if (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR || data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT) {
       ev.onLog?.(`chunk failed: ${data.details} ${data.response?.code ?? ""}`);
       noteTrouble(`chunks fail to arrive (${data.details})`);
@@ -194,6 +278,7 @@ export async function attachLive(video: HTMLVideoElement, stream: LiveStream, ev
     destroy() {
       ac.abort();
       if (renewTimer) clearTimeout(renewTimer);
+      if (lifeTimer) clearTimeout(lifeTimer);
       hls.destroy();
     },
   };
