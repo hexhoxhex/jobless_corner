@@ -165,6 +165,22 @@ class LiveResolver(
         )
     }
 
+    /** The internet itself was down from [sinceMs]: servers marked as gone
+     *  since then only looked gone because nothing could be reached. */
+    fun forgetOutage(sinceMs: Long) {
+        val cutoff = sinceMs - 30_000L
+        val dropped = unreachable.entries
+            .filter { it.value - UNREACHABLE_AVOID_MS >= cutoff }
+            .map { it.key }
+        dropped.forEach { unreachable.remove(it) }
+        if (dropped.isNotEmpty()) {
+            android.util.Log.i(
+                "LiveDiag",
+                "RESOLVER forgot ${dropped.size} server(s) marked gone during the outage",
+            )
+        }
+    }
+
     fun isUnreachable(channelId: String, host: String): Boolean {
         val until = unreachable["$channelId|$host"] ?: return false
         if (until > System.currentTimeMillis()) return true
@@ -451,6 +467,13 @@ class LiveResolver(
         announce: Boolean = true,
     ): String? {
         val started = System.currentTimeMillis()
+        // No internet: every route would "fail" in milliseconds and each
+        // failure reads as a dead channel (2026-12-05: seven feeds raced and
+        // written off during a six-minute home outage). Nothing to learn.
+        if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) {
+            android.util.Log.i("LiveDiag", "RESOLVER ch=$channelId skipped — no internet")
+            return null
+        }
         return kotlinx.coroutines.withTimeoutOrNull(budgetMs) {
             resolveStreamUnbounded(channelId, announce)
         } ?: run {
@@ -912,6 +935,7 @@ class LiveResolver(
             }
         }.getOrElse {
             logPath(channelId, path, t0, "wrapper ${it.javaClass.simpleName}")
+            com.moviebox.tv.debug.NetworkMonitor.noteNetworkError(it)
             null
         } ?: return null
 

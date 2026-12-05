@@ -860,6 +860,7 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                     }
                 },
                 onLiveStuck = { why -> vm.restartStuckLive(why) },
+                netBackTick = state.netBackTick,
                 onCodecFlapping = {
                     state.currentLiveChannel?.id?.let {
                         vm.markChannelAsCodecFlapping(it)
@@ -2404,6 +2405,9 @@ private fun VideoPlayer(
     /** The live player is stuck and re-preparing it in place didn't help.
      *  Returns true when the channel is being started again from scratch. */
     onLiveStuck: (reason: String) -> Boolean = { false },
+    /** Bumped when the internet comes back after an outage: a live player
+     *  that is waiting (error) or stalled starts again now. */
+    netBackTick: Int = 0,
     /** Fired the first time AUDIO_TRACK_INIT_FAILED hits on a live
      *  channel. Caller is expected to mark the channel as needing
      *  tunneling OFF and bump a rebuild revision; the next prepare
@@ -3750,6 +3754,33 @@ private fun VideoPlayer(
             )
             if (++tick % 5 == 0 && exo.isPlaying && exo.duration > 0) {
                 progressState.value(exo.currentPosition, exo.duration)
+            }
+        }
+    }
+
+    // The internet is back: a live player that gave up meanwhile (error,
+    // waiting out a retry that grew while offline) or sits stalled with
+    // nothing buffered starts again at the live edge now. One still playing
+    // from its buffer is left alone.
+    LaunchedEffect(exo, netBackTick) {
+        if (netBackTick == 0 || !isLive) return@LaunchedEffect
+        // Stalls while offline say nothing about this feed.
+        bandwidthStalls.clear()
+        stuckRecoveries = 0
+        val st = exo.playbackState
+        val ahead = exo.totalBufferedDuration
+        android.util.Log.i(
+            "LiveDiag",
+            "PLAYER internet back — state=$st buffered=${ahead}ms",
+        )
+        runCatching {
+            when {
+                st == Player.STATE_IDLE -> {
+                    exo.seekTo(androidx.media3.common.C.TIME_UNSET)
+                    exo.prepare()
+                }
+                st == Player.STATE_BUFFERING && ahead < 1_000L ->
+                    exo.seekToDefaultPosition()
             }
         }
     }

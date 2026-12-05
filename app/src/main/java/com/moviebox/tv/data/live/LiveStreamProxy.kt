@@ -687,6 +687,19 @@ class LiveStreamProxy(
         resolver.resetCachedHost()
     }
 
+    /** The internet is back after an outage that began at [sinceMs]:
+     *  back-offs and "server gone" marks made meanwhile only say the
+     *  connection was down, so give every channel a clean start. */
+    fun onNetworkBack(sinceMs: Long) {
+        val held = sourceDownUntil.size
+        sourceDownUntil.clear()
+        sourceDownStreak.clear()
+        lastResolveFail.clear()
+        resolver.forgetOutage(sinceMs)
+        resolver.resetCachedHost()
+        Log.i(DIAG, "PROXY internet back — cleared $held source back-off(s)")
+    }
+
     // ---- internals ----
 
     private inner class ProxyServer : NanoHTTPD("127.0.0.1", /* port = */ 0) {
@@ -1912,11 +1925,17 @@ class LiveStreamProxy(
             } else {
                 Log.w(TAG, "inner attempt $attempt for $channelId: " +
                     "${r.exceptionOrNull()?.message}")
+                com.moviebox.tv.debug.NetworkMonitor.noteNetworkError(r.exceptionOrNull())
+                // No internet: the server is not to blame, and five more
+                // tries only delay the player's own wait for the way back.
+                if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) break
                 // No answer at all (refused, timed out). With a backup known,
                 // two in a row is enough: move to it instead of spending ~40 s
                 // more on a server that has gone away.
                 noAnswer += 1
-                if (noAnswer >= UNREACHABLE_AFTER && resolver.hasBackups(channelId)) {
+                if (noAnswer >= UNREACHABLE_AFTER && resolver.hasBackups(channelId) &&
+                    !com.moviebox.tv.debug.NetworkMonitor.isOffline()
+                ) {
                     resolver.reportUnreachable(channelId, hostOf(entry.innerUrl))
                     LiveStatus.note("Switching to a backup server…")
                     lastWasUnreachable = true
@@ -2660,6 +2679,14 @@ class LiveStreamProxy(
             sourceDownStreak.remove(channelId)
             lastResolveFail.remove(channelId)
             return entry
+        }
+        // Failing because the internet is down says nothing about the
+        // source: no streak, no minute-long back-off that would still be
+        // running when the connection comes back.
+        if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) {
+            Log.i(DIAG, "PROXY ch=$channelId no internet — not held against the source")
+            LiveStatus.note(OFFLINE_NOTE)
+            return null
         }
         lastResolveFail[channelId] = System.currentTimeMillis()
         val streak = (sourceDownStreak[channelId] ?: 0) + 1
@@ -3414,6 +3441,10 @@ class LiveStreamProxy(
          *  Short enough that a recovered channel comes back on the next
          *  attempt without an app restart. */
         private const val SOURCE_DOWN_COOLDOWN_MS = 60_000L
+
+        /** What the viewer reads while the internet is down. */
+        const val OFFLINE_NOTE =
+            "No internet connection. Playback resumes as soon as it's back."
 
         /** How many rolled-off segment names to remember per channel. */
         private const val DEAD_SEGMENT_MEMORY = 64

@@ -74,6 +74,10 @@ private const val MAX_RESOLVE_FAILURES_BEFORE_WEBVIEW: Int = 25
  *  working sibling instead of the user staring at a frozen frame. */
 private const val AUTO_FAILOVER_AFTER: Int = 3
 
+/** While offline, the player's fallback retry; the return of the internet
+ *  restarts it sooner (MainViewModel.onInternetBack). */
+private const val OFFLINE_RETRY_MS: Long = 20_000L
+
 /** Probe up to this season number when discovering hidden seasons that
  *  the H5 detail endpoint under-reports. ~5 covers most network shows
  *  without spamming the origin. */
@@ -143,6 +147,9 @@ data class UiState(
      *  Used by HomeScreen to render the quiet banner / full-page error. */
     val networkState: com.moviebox.tv.debug.NetworkMonitor.State =
         com.moviebox.tv.debug.NetworkMonitor.State.Online,
+    /** Bumped each time the internet comes back after an outage; the live
+     *  player starts again at once instead of waiting out its retry. */
+    val netBackTick: Int = 0,
     /** Update found on GitHub releases, if any. Null until the launch-time
      *  UpdateChecker resolves; null again if we're already on latest. */
     val updateAvailable: com.moviebox.tv.debug.UpdateChecker.Result? = null,
@@ -560,6 +567,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 com.moviebox.tv.debug.ProviderHealth.success("github")
             }
         }
+        // The internet came back after an outage: whatever failed meanwhile
+        // failed for that reason alone. Clear it and start the live stream
+        // again now, instead of after a back-off that grew while offline.
+        viewModelScope.launch {
+            var offlineSince = 0L
+            com.moviebox.tv.debug.NetworkMonitor.state.collect { st ->
+                val offline = st != com.moviebox.tv.debug.NetworkMonitor.State.Online
+                if (offline) {
+                    if (offlineSince == 0L) offlineSince = System.currentTimeMillis()
+                } else if (offlineSince != 0L) {
+                    val since = offlineSince
+                    offlineSince = 0L
+                    onInternetBack(since)
+                }
+                if (st != _state.value.networkState) {
+                    _state.update { it.copy(networkState = st) }
+                }
+            }
+        }
         // Tick the NetworkMonitor + persist today's telemetry snapshot
         // every 10s. Cheap — just reads atomic counters into SharedPrefs.
         viewModelScope.launch {
@@ -912,6 +938,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          *  2026-10-24). A switch still needs a feed measured to be better. */
         const val MANUAL_PICK_GRACE_MS = 2 * 60 * 1000L
 
+        /** After the internet returns, stalls are the stream catching up:
+         *  no switching to another feed for this long. */
+        const val NET_BACK_GRACE_MS = 60 * 1000L
+
         /** Moving away from a BROKEN feed (repeats, bad audio timing) may
          *  happen sooner than a stall switch, but not back-to-back. It was
          *  3 minutes, and a feed found broken 36 s after a switch was simply
@@ -1149,6 +1179,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshLiveStream(): Boolean {
         val now = System.currentTimeMillis()
         val chId = _state.value.currentLiveChannel?.id ?: "?"
+        // No internet: the channel isn't failing, so nothing counts against
+        // it (25 counted failures ended the stream for good) and no other
+        // feed is tried. The player starts again the moment the connection
+        // returns (see netBackTick); this slow retry is only a fallback.
+        if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) {
+            nextLiveRetryMs = OFFLINE_RETRY_MS
+            android.util.Log.w(
+                "LiveDiag",
+                "VM ch=$chId no internet — waiting for it, not counting a failure",
+            )
+            com.moviebox.tv.data.live.LiveStatus.note(
+                com.moviebox.tv.data.live.LiveStreamProxy.OFFLINE_NOTE,
+            )
+            return true
+        }
         // Troubles in the last few minutes, across automatic switches, set
         // the wait before the next try: a feed that glitches now and then
         // still retries at once, a source failing over and over is asked
@@ -1268,6 +1313,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /** When the internet last came back (elapsedRealtime); see [autoSwitchFeed]. */
+    @Volatile private var netBackAt = 0L
+
+    private fun onInternetBack(offlineSinceMs: Long) {
+        val secs = (System.currentTimeMillis() - offlineSinceMs) / 1000
+        netBackAt = android.os.SystemClock.elapsedRealtime()
+        runCatching { liveProxy.onNetworkBack(offlineSinceMs) }
+        liveResolveFailures = 0
+        lastResolveFailureAt = 0L
+        liveTroubles.clear()
+        nextLiveRetryMs = 0L
+        lastAutoSwitchFailedAt = 0L
+        lastErrorWasSourceDown = false
+        val ch = _state.value.currentLiveChannel
+        android.util.Log.i(
+            "LiveDiag",
+            "VM internet back after ${secs}s — live=${ch?.id ?: "none"} starting again",
+        )
+        if (ch != null && _state.value.play?.isLive == true) {
+            // A blip too short to have stopped anything needs no words.
+            if (secs >= 5) {
+                com.moviebox.tv.data.live.LiveStatus.note("Connection is back. Reconnecting…")
+            }
+            _state.update { s ->
+                if (s.error?.contains("offline", ignoreCase = true) == true) {
+                    s.copy(netBackTick = s.netBackTick + 1, error = null)
+                } else {
+                    s.copy(netBackTick = s.netBackTick + 1)
+                }
+            }
+        }
+    }
+
     /** Set by the player when the last live error was an upstream 5xx.
      *  Read and cleared by [refreshLiveStream]. */
     @Volatile private var lastErrorWasSourceDown = false
@@ -1291,6 +1369,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val triedFailoverAlternates = mutableSetOf<String>()
 
     private suspend fun tryAutoFailoverLive(failingChannelId: String) {
+        if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) {
+            android.util.Log.i("LiveDiag", "AUTO_FAILOVER ch=$failingChannelId skipped — no internet")
+            return
+        }
         val schedule = runCatching { liveRepo.schedule() }
             .getOrNull() ?: return
         val channels = runCatching { liveRepo.channels() }
@@ -1734,6 +1816,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun restartStuckLive(reason: String): Boolean {
         val ch = _state.value.currentLiveChannel ?: return false
         if (_state.value.play?.isLive != true) return false
+        if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) {
+            android.util.Log.i("LiveDiag", "VM RESTART ch=${ch.id} skipped — no internet ($reason)")
+            return false
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         synchronized(liveRestarts) {
             liveRestarts.removeAll { it.first != ch.id || now - it.second > LIVE_RESTART_WINDOW_MS }
@@ -1813,6 +1899,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // A feed that is still playing on a thin buffer stays. This used
             // to move viewers pre-emptively, which they saw as random switching.
             android.util.Log.i("LiveDiag", "AUTOSWITCH not switching (still playing) reason=$reason")
+            return
+        }
+        // Just back from an outage: the stream is catching up, not failing.
+        if (!broken && netBackAt != 0L && now - netBackAt < NET_BACK_GRACE_MS) {
+            android.util.Log.i(
+                "LiveDiag",
+                "AUTOSWITCH skipped (internet back ${(now - netBackAt) / 1000}s ago) reason=$reason",
+            )
+            return
+        }
+        // Stalling because the internet is down: every other feed would
+        // "fail" too and be remembered as bad (2026-12-05).
+        if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) {
+            android.util.Log.i("LiveDiag", "AUTOSWITCH skipped (no internet) reason=$reason")
+            com.moviebox.tv.data.live.LiveStatus.note(
+                com.moviebox.tv.data.live.LiveStreamProxy.OFFLINE_NOTE,
+            )
             return
         }
         if (autoSwitchInFlight) {
@@ -1897,8 +2000,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .filter { it !in exclude && ranker.brokenReason(it) == null }
                     .take(AUTO_SWITCH_PROBE_LIMIT)
                 for (cand in candidates) {
-                    runCatching { liveProxy.probe(cand) }.getOrNull()
-                        ?.let { ranker.record(it) }
+                    val probed = runCatching { liveProxy.probe(cand) }.getOrNull()
+                    // The internet went while checking: what failed says
+                    // nothing about that feed.
+                    if (com.moviebox.tv.debug.NetworkMonitor.isOffline()) break
+                    probed?.let { ranker.record(it) }
                     pick = ranker.best(siblings.keys, exclude, names = siblings)
                     if (pick != null) break
                 }
