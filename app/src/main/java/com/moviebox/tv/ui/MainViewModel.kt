@@ -1034,6 +1034,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // re-enables the native attempt on the next tap.
         val healthRow = _state.value.channelHealth[ch.id]
         val webOnly = healthRow?.webOnlyHint == true
+        // Switching from a channel that is on screen: keep its last picture
+        // up until this one draws, instead of black (LiveFrame). Taken now,
+        // while the old player's view still exists. A switch made while the
+        // previous one is still starting keeps the picture already held.
+        _state.value.let { cur ->
+            if (cur.screen == Screen.PLAYER && cur.play?.isLive == true &&
+                cur.play.mediaUrl.isNotBlank() && !cur.useLiveWebPlayer
+            ) {
+                LiveFrame.grab()
+            }
+        }
         // Flip into PLAYER immediately with a placeholder so the user sees
         // the player chrome populate while we resolve. mediaUrl stays blank
         // until the resolver lands — PlayerScreen waits on the blank URL

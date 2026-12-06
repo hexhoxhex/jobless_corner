@@ -75,6 +75,8 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -200,6 +202,32 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
     // — a channel switch is a fresh prepare with a fresh first-frame event.
     var hasRenderedFrame by remember { mutableStateOf(false) }
     LaunchedEffect(play?.mediaUrl) { hasRenderedFrame = false }
+    // When a player last put a picture up (first frame drawn, or playing).
+    // A picture kept from the previous channel (LiveFrame) stays on screen
+    // until a newer one than it arrives.
+    var newPictureAt by remember { mutableLongStateOf(0L) }
+    val keptFrame by LiveFrame.kept
+    var keptExpired by remember { mutableStateOf(false) }
+    LaunchedEffect(keptFrame) {
+        keptExpired = false
+        val k = keptFrame ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(
+            KEPT_FRAME_MAX_MS - (SystemClock.elapsedRealtime() - k.takenAt),
+        )
+        keptExpired = true
+    }
+    val showKeptFrame = keptFrame != null && !keptExpired &&
+        play != null && play.isLive && !state.useLiveWebPlayer &&
+        state.error == null && newPictureAt < keptFrame!!.takenAt
+    // Let go of the picture once it has faded out.
+    LaunchedEffect(showKeptFrame, keptFrame) {
+        val k = keptFrame ?: return@LaunchedEffect
+        if (!showKeptFrame) {
+            kotlinx.coroutines.delay(KEPT_FRAME_FADE_MS + 300L)
+            LiveFrame.clear(k)
+        }
+    }
+    DisposableEffect(Unit) { onDispose { LiveFrame.clear() } }
     // Observe the live-TV status pipe. Any note from resolver / proxy /
     // ViewModel / auto-failover shows up under the channel title in the
     // fullscreen loader so the user knows what's happening during
@@ -781,8 +809,14 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                 },
                 onControlsVisible = { /* native controller is off; we own visibility */ },
                 onBuffering = { buffering = it },
-                onPlayingChanged = { playing = it },
-                onFirstFrame = { hasRenderedFrame = true },
+                onPlayingChanged = {
+                    playing = it
+                    if (it) newPictureAt = SystemClock.elapsedRealtime()
+                },
+                onFirstFrame = {
+                    hasRenderedFrame = true
+                    newPictureAt = SystemClock.elapsedRealtime()
+                },
                 onExoReady = { exoRef = it },
                 onStabilising = { stabilising = it },
                 tryDowngrade = vm::downgradeQuality,
@@ -881,6 +915,16 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
             }
         }
 
+        // The previous channel's last picture while the next one starts
+        // (LiveFrame). Fades out over the new channel's first frames.
+        AnimatedVisibility(
+            visible = showKeptFrame,
+            enter = androidx.compose.animation.EnterTransition.None,
+            exit = androidx.compose.animation.fadeOut(tween(KEPT_FRAME_FADE_MS.toInt())),
+        ) {
+            keptFrame?.let { KeptFrameOverlay(it, play?.title.orEmpty()) }
+        }
+
         // Starting / re-buffering full-screen overlay.
         // Live TV over HLS can take 5-90 s to get the first frame decoded
         // (resolver race + LiveStreamProxy master fetch + inner playlist +
@@ -907,7 +951,7 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
         // "Starting…" layer permanently over a web player that could be
         // playing underneath it. The web player has its own status UI.
         val showFullscreenLoader = play != null && play.mediaUrl.isNotBlank() &&
-            !state.useLiveWebPlayer &&
+            !state.useLiveWebPlayer && !showKeptFrame &&
             !hasRenderedFrame && !playing &&
             (state.playLoading || buffering)
         if (showFullscreenLoader) {
@@ -1638,6 +1682,62 @@ private const val BIG_JUMP_WINDOW_MS = 120_000L
 
 /** How long a status note stays over a picture that is playing normally. */
 private const val STATUS_WHILE_PLAYING_MS = 6_000L
+
+/** The previous channel's picture is held at most this long while the next
+ *  one starts; a switch that takes longer shows the plain loader, so a long
+ *  run of failing feeds doesn't look like a frozen match. */
+private const val KEPT_FRAME_MAX_MS = 45_000L
+
+/** Fade from the held picture to the new channel. */
+private const val KEPT_FRAME_FADE_MS = 300L
+
+/**
+ * The previous channel's last picture (LiveFrame), drawn exactly where the
+ * video was, slightly dimmed, with the loader and the channel being opened.
+ */
+@Composable
+private fun KeptFrameOverlay(kept: LiveFrame.Kept, title: String) {
+    var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onGloballyPositioned { origin = it.positionInWindow() },
+        Alignment.Center,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            drawImage(
+                image = kept.image,
+                dstOffset = androidx.compose.ui.unit.IntOffset(
+                    (kept.left - origin.x).toInt(), (kept.top - origin.y).toInt(),
+                ),
+                dstSize = androidx.compose.ui.unit.IntSize(kept.width, kept.height),
+            )
+            // Dim it a little: the picture reads as paused, the status on top.
+            drawRect(Color(0x47000000))
+        }
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xB3000000))
+                .padding(horizontal = 28.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            LoadingPulse()
+            if (title.isNotBlank()) {
+                Text(
+                    title.take(60),
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
 
 /** Target durations a live playlist may stay unchanged before the player
  *  calls it stuck (Media3: 3.5). 9 x 5 s = 45 s: longer than every source
@@ -4582,15 +4682,26 @@ private fun VideoPlayer(
         // has 8 RTS IDs total; after 8 reconnect cycles without this
         // cleanup the GPU panics with "HWPerfSetSurfaceInfo: Max RTS IDs
         // (8) reached" and subsequent ExoPlayer surfaces refuse to render.
+        LiveFrame.detach(playerView.videoSurfaceView)
         runCatching { playerView.player = null }
     }
+    // Live: a reconnect inside the same player (an error retry, a fresh
+    // link, the internet coming back) resets the player, and PlayerView then
+    // closed its black shutter over the video until the next frame. Keep the
+    // last picture up instead; a switch to another channel keeps it through
+    // LiveFrame, since that builds a new player.
+    val keepPicture = isLive
     if (useTextureView) {
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
                 (android.view.LayoutInflater.from(ctx)
                     .inflate(R.layout.player_texture, null) as PlayerView)
-                    .apply { player = exo }
+                    .apply {
+                        player = exo
+                        setKeepContentOnPlayerReset(keepPicture)
+                        LiveFrame.attach(videoSurfaceView)
+                    }
             },
             update = { it.resizeMode = resizeMode },
             onRelease = playerOnRelease,
@@ -4604,6 +4715,8 @@ private fun VideoPlayer(
                     useController = false   // we own the chrome
                     setShowSubtitleButton(false)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(keepPicture)
+                    LiveFrame.attach(videoSurfaceView)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
