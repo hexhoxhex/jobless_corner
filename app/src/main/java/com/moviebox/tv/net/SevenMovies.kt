@@ -125,6 +125,9 @@ object SevenMovies {
      */
     private val lastServer = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** Servers to leave out, for tests (remote: POST /api/debug/7mskip). */
+    @Volatile var debugSkip: Set<String> = emptySet()
+
     private fun titleKeyOf(path: String) = path.split('/').take(2).joinToString("/")
     private const val TOKEN_KEEP_MS = 60 * 60_000L
     private const val VELA_KEEP_MS = 10 * 60_000L
@@ -164,7 +167,13 @@ object SevenMovies {
         dub: String = "Original",
     ): PlayInfo? {
         val path = pathOf(tmdbId, season, episode)
-        val info = findStream(path, title, season, episode, resolution, dub) ?: return null
+        val found = findStream(path, title, season, episode, resolution, dub) ?: return null
+        // The title's own language ("en"), from boot, so the player can tell
+        // a dub from the original: Vela's "Original" Truman Show was Hindi
+        // (2026-12-17).
+        val info = bootMeta(path)?.optString("lang")?.trim()?.lowercase()
+            ?.takeIf { it.length in 2..3 }
+            ?.let { found.copy(originalLanguage = it) } ?: found
         // The languages it comes in, for the player's audio menu: 7Movies
         // never said, so the menu offered none and a pick asked for
         // something that wasn't there.
@@ -192,6 +201,8 @@ object SevenMovies {
         background.launch {
             val token = bootMeta(path)?.optString("playbackToken")
                 ?.takeIf { it.isNotBlank() } ?: return@launch
+            // BigBang's link comes with boot: nothing more to ask for.
+            if (server == "bigbang") return@launch
             val answer = fetchJson(sourceUrl(path, token, server), warmClient)
             val ok = answer?.optBoolean("success") == true
             if (ok) warmKept[path] = server to Kept(answer!!)
@@ -237,10 +248,28 @@ object SevenMovies {
             }
             android.util.Log.i(TAG, "$path: no $dub copy that plays — the original instead")
         }
+        val titleKey = titleKeyOf(path)
+
+        // BigBang first: one adaptive playlist in which every language is
+        // its own named audio track (English the default), with subtitles
+        // in ~35 languages, H.264 up to 1080p, 8-15 Mbit/s per chunk
+        // (2026-12-17). The other servers each carry ONE language and say
+        // little about which: Vela's "Original" Truman Show was a Hindi
+        // dub. A series already running on another server stays there,
+        // since servers can number a season differently (see [lastServer]).
+        val runningOn = lastServer[titleKey].takeIf { season > 0 }
+        if ((runningOn == null || runningOn == "bigbang") && !isDub(dub)) {
+            bigBang(meta, title, season, episode)?.let { info ->
+                android.util.Log.i(TAG, "$path via bigbang in ${spent()} ms")
+                lastServer[titleKey] = "bigbang"
+                return@coroutineScope info
+            }
+        }
 
         /** The server's stream if it plays and isn't a dub; a dub is kept
          *  aside in [dubbed] as a last resort. */
         suspend fun consider(server: String, data: JSONObject?): PlayInfo? {
+            if (server in debugSkip) return null
             if (data == null || !data.optBoolean("success")) {
                 android.util.Log.i(TAG, "$path $server: nothing")
                 return null
@@ -294,7 +323,7 @@ object SevenMovies {
         // order (ffprobe) — and in HLS the player reads only the FIRST audio
         // track of a TS, so the English preference can't reach the English
         // one. It played Tamil.
-        val titleKey = titleKeyOf(path)
+        //
         // Warmed while the previous episode played: no lookups at all —
         // unless this show is known to have dubs and it was Vela's.
         warmKept.remove(path)?.takeIf { it.second.fresh(VELA_KEEP_MS) }?.let { (server, kept) ->
@@ -304,7 +333,9 @@ object SevenMovies {
         }
         // The server the series has been playing from goes first: another
         // one may number the episodes differently (see [lastServer]).
-        lastServer[titleKey]?.takeIf { it != "vela" && (it != "orion" || hevc) }?.let { server ->
+        lastServer[titleKey]?.takeIf {
+            it != "vela" && it != "bigbang" && (it != "orion" || hevc)
+        }?.let { server ->
             consider(server, fetchJson(sourceUrl(path, token, server)))
                 ?.let { return@coroutineScope it }
             android.util.Log.i(TAG, "$path: $server, which played the last episode, has nothing")
@@ -344,28 +375,76 @@ object SevenMovies {
         if (velaEarly == null) {
             consider("vela", vela.await())?.let { return@coroutineScope it }
         }
-        for (server in listOfNotNull("orion".takeIf { hevc }, "lyra")) {
+        // Atlas (back in the site's list on 2026-12-17): one stream through
+        // vidrift's relay, language unnamed, so after the others.
+        for (server in listOfNotNull("orion".takeIf { hevc }, "atlas", "lyra")) {
             if (spent() > BUDGET_MS) break
             val data = if (server == "orion" && orionList != null) orionList
                 else fetchJson(sourceUrl(path, token, server))
             consider(server, data)?.let { return@coroutineScope it }
         }
-        // The partner library, when boot named one.
-        meta.optString("evionUrl").takeIf { it.isNotBlank() }?.let { url ->
-            val plays = spent() <= BUDGET_MS &&
-                withContext(Dispatchers.IO) { StreamProbe.check(url, STREAM_HEADERS) } != null
-            if (plays) {
-                android.util.Log.i(TAG, "$path via evion in ${spent()} ms")
-                return@coroutineScope playInfo(
-                    url, "Auto", listOf(Quality("Auto", url)), "Original", title, season, episode,
-                )
-            }
+        // Ready-made links boot can name: the partner libraries (Evion for
+        // series, Vexon for films) and the site's own copy ("selfhost", an
+        // MP4 file or a playlist as selfhostKind says). Empty for most
+        // titles on 2026-12-17.
+        for (field in listOf("evionUrl", "vexonUrl", "selfhostUrl")) {
+            val url = meta.optString(field).trim().takeIf { it.startsWith("http") } ?: continue
+            if (spent() > BUDGET_MS) break
+            val kind = withContext(Dispatchers.IO) { StreamProbe.check(url, STREAM_HEADERS) }
+                ?: continue
+            val name = field.removeSuffix("Url")
+            android.util.Log.i(TAG, "$path via $name ($kind) in ${spent()} ms")
+            return@coroutineScope playInfo(
+                url, "Auto", listOf(Quality("Auto", url)), "Original", title, season, episode,
+            ).copy(hls = kind == "hls")
         }
         dubbed?.let { android.util.Log.i(TAG, "$path: only a dub (${it.selectedDub})") }
         dubbed
     }
 
     private data class Entry(val url: String, val name: String)
+
+    /**
+     * BigBang, named in boot (`bigbangUrl`, `bigbangFallback`, `bigbangCodec`,
+     * `bigbangSubtitles`), new on 2026-12-17. Its master playlist lists the
+     * audio as EXT-X-MEDIA tracks with a NAME and no LANGUAGE ("English"
+     * DEFAULT=YES, "Hindi", "Spanish", ...), so the player starts on the
+     * default and the audio menu offers the rest by name. Its chunks are
+     * fMP4 served as image/jpeg; the player sniffs them fine.
+     */
+    private suspend fun bigBang(
+        meta: JSONObject, title: String, season: Int, episode: Int,
+    ): PlayInfo? {
+        if ("bigbang" in debugSkip) return null
+        val codec = meta.optString("bigbangCodec").lowercase()
+        if ((codec.contains("hevc") || codec.contains("265")) && !hevc) return null
+        val urls = listOf(meta.optString("bigbangUrl"), meta.optString("bigbangFallback"))
+            .map { it.trim() }.filter { it.startsWith("http") }.distinct()
+        for (url in urls) {
+            if (withContext(Dispatchers.IO) { StreamProbe.check(url, STREAM_HEADERS) } == null) {
+                android.util.Log.w(TAG, "bigbang: the stream refused us (${url.substringAfterLast('?')})")
+                continue
+            }
+            return playInfo(url, "Auto", listOf(Quality("Auto", url)), "Original",
+                title, season, episode)
+                .copy(captions = bigBangSubtitles(meta.optJSONArray("bigbangSubtitles")))
+        }
+        return null
+    }
+
+    /** BigBang's subtitle files (WebVTT), timed for its own video. Labels
+     *  come as "English [CC] · BigBang", sometimes with the dot mis-encoded. */
+    private fun bigBangSubtitles(list: org.json.JSONArray?): List<com.moviebox.tv.data.CaptionTrack> {
+        if (list == null) return emptyList()
+        return (0 until list.length()).mapNotNull { i ->
+            val o = list.optJSONObject(i) ?: return@mapNotNull null
+            val url = o.optString("url").takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            val lang = o.optString("lang").trim().ifBlank { return@mapNotNull null }
+            val name = o.optString("label").substringBefore('·').replace("Â", "")
+                .replace("BigBang", "").trim().ifBlank { lang.uppercase() }
+            com.moviebox.tv.data.CaptionTrack(code = lang, name = name, url = url)
+        }.distinctBy { it.code }
+    }
 
     /** Dubbed languages a server's answer lists ("Orion · Hindi" -> Hindi). */
     private fun dubNames(data: JSONObject?): List<String> {

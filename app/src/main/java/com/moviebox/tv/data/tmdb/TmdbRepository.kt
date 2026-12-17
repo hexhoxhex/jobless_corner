@@ -244,6 +244,18 @@ class TmdbRepository(token: String = BuildConfig.TMDB_TOKEN) {
         return id
     }
 
+    private val originalLanguages = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The title's own language ("en", "ko"), or null when TMDB can't say. */
+    suspend fun originalLanguageOf(tmdbId: Int, isTv: Boolean): String? {
+        val key = "${if (isTv) "tv" else "movie"}:$tmdbId"
+        originalLanguages[key]?.let { return it }
+        val lang = runCatching { details(tmdbId, isTv).originalLanguage }.getOrNull()
+            ?.trim()?.lowercase()?.takeIf { it.length in 2..3 } ?: return null
+        originalLanguages[key] = lang
+        return lang
+    }
+
     /** TMDB id + whether it's a series, for a source title. Lets the play
      *  failover chain address TMDB-keyed providers (VixSrc) for a title that
      *  only came from aoneroom/4KHDHub. Null when there's no confident match. */

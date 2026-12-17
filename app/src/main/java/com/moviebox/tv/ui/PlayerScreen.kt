@@ -303,9 +303,99 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
         }
     }
 
-    /** Audio language the viewer picked for THIS stream, if any. Null means
-     *  "whatever the player chose", which prefers English already. */
-    var audioLang by remember { mutableStateOf<String?>(null) }
+    /** The audio tracks of the stream playing, with the mediaUrl they
+     *  belong to, so a late report from the previous stream is ignored. */
+    var audioTracks by remember {
+        mutableStateOf<Pair<String, List<AudioTracks.Option>>?>(null)
+    }
+    val audioOpts = audioTracks?.takeIf { it.first == play?.mediaUrl }?.second.orEmpty()
+    /** The viewer picked an audio track of this stream: the language check
+     *  leaves it alone from then on. */
+    var audioPicked by remember(play?.mediaUrl) { mutableStateOf(false) }
+    /** The language the title was made in, to tell a dub from the original:
+     *  the source's word for it, else TMDB's. */
+    var originalLang by remember(play?.mediaUrl) { mutableStateOf(play?.originalLanguage) }
+    LaunchedEffect(play?.mediaUrl) {
+        val p = play ?: return@LaunchedEffect
+        if (!p.isLive && p.mediaUrl.isNotBlank() && originalLang == null) {
+            originalLang = vm.originalLanguageOf(p)
+        }
+    }
+    // The language check. The Truman Show came from a source as its
+    // "Original" copy and played in Hindi, with no audio menu to change it
+    // (2026-12-17). When every track that plays is neither in the title's
+    // own language nor English: another track of this stream if one fits,
+    // else the other sources are asked while this one plays on. Only when
+    // the languages are known, and never over the viewer's own pick.
+    LaunchedEffect(audioOpts, originalLang) {
+        val p = play ?: return@LaunchedEffect
+        val want = originalLang ?: return@LaunchedEffect
+        if (p.isLive || audioOpts.isEmpty() || audioPicked) return@LaunchedEffect
+        if (p.dubs.size > 1 &&
+            !com.moviebox.tv.data.Repository.isOriginalLanguage(p.selectedDub)
+        ) return@LaunchedEffect
+        val playingNow = audioOpts.firstOrNull { it.selected } ?: return@LaunchedEffect
+        val heard = playingNow.lang ?: return@LaunchedEffect
+        if (heard == want || heard == "en") return@LaunchedEffect
+        val exo = exoRef ?: return@LaunchedEffect
+        val fits = audioOpts.firstOrNull { it.lang == "en" }
+            ?: audioOpts.firstOrNull { it.lang == want }
+        if (fits != null) {
+            android.util.Log.i(
+                "VodDiag", "audio: ${playingNow.name} was playing; ${fits.name} is in this stream too",
+            )
+            AudioTracks.select(exo, fits)
+            return@LaunchedEffect
+        }
+        if (audioOpts.any { it.lang == null }) return@LaunchedEffect
+        vm.findAudioLanguage(
+            want = want, heard = AudioTracks.nameOf(heard),
+            positionMs = exo.currentPosition, auto = true,
+        )
+    }
+    /** The audio menu, as (label, value): this stream's tracks, then any
+     *  searches of the other sources. Empty when there is nothing to choose
+     *  (one track, already in the right language). */
+    val audioMenu: List<Pair<String, String>> = run {
+        val searches = AudioTracks.searches(audioOpts, originalLang)
+        // A source with several dubs has its own menu (play.dubs).
+        if (play == null || play.isLive || play.dubs.size > 1) emptyList()
+        else if (audioOpts.size <= 1 && searches.isEmpty()) emptyList()
+        else audioOpts.map { it.name to AudioTracks.TRACK + it.key } + searches
+    }
+    val audioNow = audioOpts.firstOrNull { it.selected }?.name
+    /** A pick from the TV's audio menu or the phone's. */
+    val pickAudio: (String) -> Unit = { value ->
+        when {
+            value.startsWith(AudioTracks.TRACK) -> {
+                val o = audioOpts.firstOrNull { AudioTracks.TRACK + it.key == value }
+                val exo = exoRef
+                if (o != null && exo != null) {
+                    audioPicked = true
+                    AudioTracks.select(exo, o)
+                }
+            }
+            value.startsWith(AudioTracks.FIND) -> vm.findAudioLanguage(
+                want = value.removePrefix(AudioTracks.FIND),
+                heard = audioOpts.firstOrNull { it.selected }?.lang?.let(AudioTracks::nameOf),
+                positionMs = exoRef?.currentPosition ?: 0L,
+                auto = false,
+            )
+        }
+    }
+    // The phone's Audio picker sends a label: hand it to the same code.
+    val pickAudioState = rememberUpdatedState(pickAudio)
+    val audioMenuState = rememberUpdatedState(audioMenu)
+    DisposableEffect(Unit) {
+        RemoteController.audioPicker = { label ->
+            // A label from the menu, or a raw search ("find:en").
+            val value = label.takeIf { it.startsWith(AudioTracks.FIND) && it.length > 5 }
+                ?: audioMenuState.value.firstOrNull { it.first == label }?.second
+            if (value != null) pickAudioState.value(value)
+            value != null
+        }
+        onDispose { RemoteController.audioPicker = null }
+    }
     // True once the player fires STATE_ENDED for THIS movie/episode — the
     // definitive "content actually finished" signal. The movie / end-of-
     // series auto-advance keys off this instead of a duration estimate,
@@ -446,13 +536,16 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
 
     // Surface the current quality + dub options to the mobile remote so the
     // SPA's Now Playing pane can show pickers.
-    LaunchedEffect(play) {
+    LaunchedEffect(play, audioMenu, audioNow) {
         if (play != null) {
+            // The source's dubs when it offers several; otherwise the
+            // stream's own audio tracks and the searches, as on the TV.
+            val byDub = play.dubs.size > 1 || audioMenu.isEmpty()
             RemoteController.updatePlayTracks(
                 selectedQ = play.selected,
                 qs = play.qualities.map { it.label },
-                selectedD = play.selectedDub,
-                ds = play.dubs.map { it.name },
+                selectedD = if (byDub) play.selectedDub else audioNow.orEmpty(),
+                ds = if (byDub) play.dubs.map { it.name } else audioMenu.map { it.first },
             )
         }
     }
@@ -817,6 +910,7 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                     hasRenderedFrame = true
                     newPictureAt = SystemClock.elapsedRealtime()
                 },
+                onTracks = { audioTracks = play.mediaUrl to AudioTracks.optionsOf(it) },
                 onExoReady = { exoRef = it },
                 onStabilising = { stabilising = it },
                 tryDowngrade = vm::downgradeQuality,
@@ -1154,39 +1248,17 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
                             // and nothing surfaced them, so a viewer handed a
                             // dub had no way back ("the spiderman playing is
                             // in hindi ... there is no way for me to switch
-                            // languages"). Read the tracks off the player.
-                            val groups = exoRef?.currentTracks?.groups.orEmpty()
-                                .filter { it.type == C.TRACK_TYPE_AUDIO }
-                            val opts = groups.flatMap { g ->
-                                (0 until g.length).map { i ->
-                                    val f = g.getTrackFormat(i)
-                                    val code = f.language.orEmpty()
-                                    val name = f.label
-                                        ?: code.uppercase().ifBlank { "Track ${i + 1}" }
-                                    name to code
-                                }
-                            }.filter { it.second.isNotBlank() }.distinctBy { it.second }
-                            if (opts.size > 1) {
-                                val playing = groups.firstNotNullOfOrNull { g ->
-                                    (0 until g.length)
-                                        .firstOrNull { g.isTrackSelected(it) }
-                                        ?.let { g.getTrackFormat(it).language }
-                                }
-                                val cur = audioLang ?: playing ?: opts.first().second
-                                val curName =
-                                    opts.firstOrNull { it.second == cur }?.first ?: cur
+                            // languages"). Read the tracks off the player —
+                            // by name too: BigBang names its tracks and gives
+                            // no language code. A one-track copy in the wrong
+                            // language still gets the menu, to look for the
+                            // right one on another source (The Truman Show
+                            // in Hindi, 2026-12-17).
+                            if (audioMenu.isNotEmpty()) {
                                 Dropdown(
-                                    "Audio: $curName", opts, onInteract = bumpControls,
-                                ) { picked ->
-                                    val exo = exoRef
-                                    if (exo != null && picked.isNotBlank()) {
-                                        audioLang = picked
-                                        exo.trackSelectionParameters =
-                                            exo.trackSelectionParameters.buildUpon()
-                                                .setPreferredAudioLanguage(picked)
-                                                .build()
-                                    }
-                                }
+                                    "Audio: ${audioNow ?: "Default"}", audioMenu,
+                                    onInteract = bumpControls,
+                                ) { picked -> pickAudio(picked) }
                             }
                         }
                         Dropdown(play.selected,
@@ -2438,6 +2510,9 @@ private fun VideoPlayer(
      *  because that fires before any pixel is on the surface; the user
      *  briefly sees "Loading" text over a video that's actually playing. */
     onFirstFrame: () -> Unit = {},
+    /** The player's tracks changed (known, or a different audio track was
+     *  picked): for the audio menu and the language check. */
+    onTracks: (androidx.media3.common.Tracks) -> Unit = {},
     /** Hand the underlying ExoPlayer back to PlayerScreen so the custom
      *  controls overlay can read currentPosition for the scrubber and seek. */
     onExoReady: (androidx.media3.common.Player) -> Unit = {},
@@ -2525,6 +2600,7 @@ private fun VideoPlayer(
     val bufferingState = rememberUpdatedState(onBuffering)
     val playingState = rememberUpdatedState(onPlayingChanged)
     val firstFrameState = rememberUpdatedState(onFirstFrame)
+    val tracksState = rememberUpdatedState(onTracks)
     val downgradeState = rememberUpdatedState(tryDowngrade)
     val failoverState = rememberUpdatedState(onVodFailover)
     val reloadState = rememberUpdatedState(onReloadStream)
@@ -4043,6 +4119,7 @@ private fun VideoPlayer(
                     }
                 }
                 android.util.Log.i("VodDiag", sb.toString())
+                tracksState.value(tracks)
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 com.moviebox.tv.debug.Telemetry.onPlayFailed(

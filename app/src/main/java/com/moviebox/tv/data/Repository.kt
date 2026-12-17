@@ -738,8 +738,13 @@ class Repository(
                 .filter { it == first || available.contains(it) }
                 .filter { it !in exclude }
                 // A source whose stream broke on this title lately goes last
-                // (see SourceTrouble). A stable sort: the rest keep their order.
-                .sortedBy { if (SourceTrouble.troubled(subjectId, it.label)) 1 else 0 }
+                // (see SourceTrouble), and so does one that has lately run
+                // out of time on any title (see SlowSources). A stable sort:
+                // the rest keep their order.
+                .sortedBy {
+                    (if (SourceTrouble.troubled(subjectId, it.label)) 1 else 0) +
+                        (if (SlowSources.slow(it.label)) 1 else 0)
+                }
                 .also { o ->
                     o.filter { SourceTrouble.troubled(subjectId, it.label) }.forEach {
                         android.util.Log.i(
@@ -795,7 +800,7 @@ class Repository(
                 continue
             }
             val id = runCatching {
-                kotlinx.coroutines.withTimeoutOrNull(LOOKUP_TIMEOUT_MS) {
+                withDeadline(LOOKUP_TIMEOUT_MS) {
                     idForProvider(p, subjectId, title, year, isSeries, season)
                 }
             }.getOrNull() ?: continue
@@ -804,11 +809,14 @@ class Repository(
                 // Per-provider cap: one slow source must not eat the budget
                 // the others need. Generous enough for the aoneroom WebView
                 // resolver, which legitimately takes 10-20 s on a cold start.
-                kotlinx.coroutines.withTimeout(PER_PROVIDER_TIMEOUT_MS) {
+                withDeadline(PER_PROVIDER_TIMEOUT_MS) {
                     resolvePlay(
                         subjectId = id, resolution = resolution, season = season,
                         episode = episode, dub = dub, titleHint = title, year = year,
                     )
+                } ?: run {
+                    SlowSources.note(p.label)
+                    throw ApiException("${p.label} took too long")
                 }
             }
             val served = attempt.getOrNull()
@@ -936,6 +944,23 @@ class Repository(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
     )
 
+    /**
+     * [block]'s result, or null once [ms] have passed — whether or not the
+     * block has stopped. withTimeout alone only stops a coroutine at its
+     * next suspension point; a source blocked inside an OkHttp call ran on
+     * long past its cap (VidNest: 30 s cap, ~112 s spent, 2026-12-17). The
+     * work runs in [sideScope] and is cancelled once it's no longer awaited;
+     * its exceptions reach the caller.
+     */
+    private suspend fun <T> withDeadline(ms: Long, block: suspend () -> T): T? {
+        val work = sideScope.async { block() }
+        return try {
+            kotlinx.coroutines.withTimeoutOrNull(ms) { work.await() }
+        } finally {
+            if (!work.isCompleted) work.cancel()
+        }
+    }
+
     /** OpenSubtitles tracks for a TMDB-keyed title: by IMDb id from TMDB
      *  (fast and exact), else by name like the MovieBox path. */
     private fun openSubtitlesAsync(
@@ -991,6 +1016,16 @@ class Repository(
             ?: title.takeIf { it.isNotBlank() }?.let {
                 runCatching { tmdb.matchId(it, year, isSeries) }.getOrNull()
             }
+
+    /** The language [play]'s title was made in ("en"): what its source said,
+     *  else TMDB's. Null when neither knows — then nothing is judged a dub. */
+    suspend fun originalLanguageFor(
+        play: PlayInfo, title: String, year: Int?, isSeries: Boolean,
+    ): String? {
+        play.originalLanguage?.takeIf { it.isNotBlank() }?.let { return it }
+        val (id, tv) = tmdbFor(play.providerSubjectId, title, year, isSeries) ?: return null
+        return tmdb.originalLanguageOf(id, tv)
+    }
 
     /** TMDB's poster for a TMDB-keyed subject ("7m:tv:1433"); null for any
      *  other id or when TMDB can't be reached. */

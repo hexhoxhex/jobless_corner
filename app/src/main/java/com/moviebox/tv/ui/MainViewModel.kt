@@ -52,6 +52,10 @@ private const val DEFAULT_QUALITY = "720p"
  *  working. Long enough that normal starts never show it. */
 private const val SLOW_RESOLVE_HINT_MS = 6_000L
 
+/** Times one episode may move to another source because its copy was in
+ *  the wrong language, before the app settles for what it has. */
+private const val MAX_LANGUAGE_MOVES = 3
+
 /** How many native-HLS failures before we conclude the proxy + ExoPlayer
  *  path is genuinely broken and try the WebView iframe fallback. With the
  *  proxy in place this should almost never fire — it only matters if the
@@ -2723,7 +2727,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playMovie() {
         _state.update { it.copy(currentSe = null, currentEp = null) }
+        startFresh()
         resolve()
+    }
+
+    /** A play the viewer started: the sources skipped for the last play of
+     *  this title (a dead link, the wrong language) are asked again. The
+     *  list used to last as long as the title did, so opening the film
+     *  again after a failover still left its first source out. */
+    private fun startFresh() {
+        failedProviders.clear()
+        failedFor = null
+        languageFor = null
     }
 
     /** "Start over" on the TV title page: same as [playMovie], ignoring the
@@ -2765,6 +2780,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pendingResumeMs = null
         streamReloading = false
         _state.update { it.copy(currentSe = se, currentEp = ep) }
+        startFresh()
         // Mirror to RemoteController *synchronously*, before the resolve
         // coroutine runs. The PlayerScreen LaunchedEffect that used to
         // do this fires on Compose recomposition, which can be a frame
@@ -2802,11 +2818,87 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      *  video down on failure ("No source has this title", back to the
      *  details page): picking a language the title doesn't come in stopped
      *  the movie. */
-    private class KeepOnFailure(val play: PlayInfo, val dub: String, val quality: String)
+    private class KeepOnFailure(
+        val play: PlayInfo, val dub: String, val quality: String,
+        /** What to tell the viewer when nothing else could be found. */
+        val failNote: String? = null,
+    )
     private var keepOnFailure: KeepOnFailure? = null
 
-    private fun keepPlayingIfUnavailable() {
-        keepOnFailure = _state.value.play?.takeIf { !it.isLive }?.let { KeepOnFailure(it, dub, quality) }
+    private fun keepPlayingIfUnavailable(failNote: String? = null) {
+        keepOnFailure = _state.value.play?.takeIf { !it.isLive }
+            ?.let { KeepOnFailure(it, dub, quality, failNote) }
+    }
+
+    /** The language [play]'s title was made in, for telling a dub from the
+     *  original. Null when unknown. */
+    suspend fun originalLanguageOf(play: PlayInfo): String? {
+        if (play.isLive) return null
+        val item = _state.value.detailItem
+        return runCatching {
+            repo.originalLanguageFor(
+                play,
+                title = com.moviebox.tv.data.TitleClean.showTitle(item?.title ?: play.title),
+                year = item?.year,
+                isSeries = item?.isSeries ?: (play.season > 0),
+            )
+        }.getOrNull()
+    }
+
+    /** Streams already judged for their language, and how many times this
+     *  episode has moved to another source for it. */
+    private val languageJudged = mutableSetOf<String>()
+    private var languageMoves = 0
+    private var languageFor: String? = null
+
+    /**
+     * Look for [want] (ISO 639-1) on the other sources and play it from
+     * [positionMs]. What's playing goes on until one is found; when none is,
+     * it stays and the viewer is told.
+     *
+     * [auto]: the player found that every audio track of this copy is in
+     * another language than the title's own or English (The Truman Show
+     * came from 7Movies' Vela in Hindi, labelled "Original", 2026-12-17).
+     * Then it happens once per stream, at most [MAX_LANGUAGE_MOVES] times
+     * per episode, and never when the viewer chose the source or a dub.
+     */
+    fun findAudioLanguage(want: String, heard: String?, positionMs: Long, auto: Boolean) {
+        val play = _state.value.play ?: return
+        if (play.isLive || want.isBlank()) return
+        val key = failoverKey()
+        if (languageFor != key) {
+            languageFor = key
+            languageMoves = 0
+            languageJudged.clear()
+        }
+        if (auto) {
+            if (!languageJudged.add(play.mediaUrl)) return
+            if (pinnedProvider != null || !Repository.isOriginalLanguage(dub)) return
+            if (languageMoves >= MAX_LANGUAGE_MOVES) return
+        }
+        languageMoves++
+        val wantName = AudioTracks.nameOf(want)
+        val current = Repository.Provider.entries.firstOrNull {
+            it.label.equals(play.provider, true)
+        }
+        if (failedFor != key) {
+            failedProviders.clear()
+            failedFor = key
+        }
+        current?.let { failedProviders += it }
+        android.util.Log.i(
+            "VodDiag",
+            "audio is ${heard ?: "unknown"} on ${play.provider}; looking for $wantName elsewhere " +
+                "(auto=$auto, skipping ${failedProviders.joinToString { it.label }})",
+        )
+        keepPlayingIfUnavailable(failNote = "No other source has it in $wantName")
+        pendingResumeMs = positionMs.coerceAtLeast(0L)
+        pinnedProvider = null
+        com.moviebox.tv.data.live.LiveStatus.note(
+            if (heard != null) "This copy is in $heard. Looking for $wantName…"
+            else "Looking for $wantName on another source…",
+        )
+        resolve()
     }
 
     /**
@@ -3190,6 +3282,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             failedProviders.clear()
             failedFor = key
         }
+        // The search for another source is already under way, skipping this
+        // one: the old stream erroring again while it runs must not start
+        // the search over. It did — the dead stream's second error restarted
+        // the chain from the top while VixSrc was being asked (2026-12-17).
+        if (current != null && current in failedProviders && resolveJob?.isActive == true) {
+            android.util.Log.i(
+                "VodDiag", "failover: '${current.label}' failed again — the search is already on",
+            )
+            return
+        }
         current?.let { failedProviders += it }
         // And for the title's next episodes, for a while: ask it last.
         current?.let { com.moviebox.tv.data.SourceTrouble.note(subjectId, it.label) }
@@ -3464,7 +3566,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             "(${e.message})",
                     )
                     _state.update {
-                        it.copy(playLoading = false, error = "$wanted isn't available for this title")
+                        it.copy(
+                            playLoading = false,
+                            error = keep.failNote ?: "$wanted isn't available for this title",
+                        )
                     }
                     return@onFailure
                 }

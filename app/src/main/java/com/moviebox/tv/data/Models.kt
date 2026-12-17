@@ -154,6 +154,10 @@ data class PlayInfo(
     val hls: Boolean = false,
     /** Optional subtitle row under the title for live streams (e.g. group). */
     val subtitle: String = "",
+    /** The title's own language (ISO 639-1, "en") when the source says,
+     *  so the player can tell a dub from the original. Null: look it up
+     *  on TMDB ([Repository.originalLanguageFor]). */
+    val originalLanguage: String? = null,
 )
 
 class ApiException(message: String) : Exception(message)

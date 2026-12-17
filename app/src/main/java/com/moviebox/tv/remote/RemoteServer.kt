@@ -1077,6 +1077,22 @@ class RemoteServer(
                 }
             }
 
+            // Leave out some of 7Movies' servers (skip=bigbang,titan; empty
+            // clears it), to test what happens when they're missing — e.g.
+            // the language check on Vela's dubbed copies.
+            uri == "/api/debug/7mskip" && method == Method.POST -> {
+                if (!RemoteAccess.isSuperuser(dev)) {
+                    newFixedLengthResponse(
+                        Response.Status.FORBIDDEN, "application/json",
+                        "{\"error\":\"Superuser only\"}",
+                    )
+                } else {
+                    com.moviebox.tv.net.SevenMovies.debugSkip = p("skip").orEmpty()
+                        .split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+                    ok()
+                }
+            }
+
             // Link lifetimes learned per server family (see LinkLifetime).
             // POST host=&ms= sets one (ms=0 forgets it); refuse=<channel>
             // answers that channel's next playlist request 403, as when its

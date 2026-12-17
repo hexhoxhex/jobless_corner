@@ -262,7 +262,14 @@ object RemoteController {
     }
 
     fun pickQuality(label: String) = main.post { vm?.changeQuality(label) }
-    fun pickDub(name: String) = main.post { vm?.changeDub(name) }
+    /** The player's audio menu, set while the player is on screen: takes a
+     *  label from it (a track of the stream, or a search of the other
+     *  sources) and says whether it was one. */
+    @Volatile var audioPicker: ((String) -> Boolean)? = null
+
+    fun pickDub(name: String) = main.post {
+        if (audioPicker?.invoke(name) != true) vm?.changeDub(name)
+    }
 
     /**
      * First authenticated request from any phone: dismiss the D-pad-suggestion

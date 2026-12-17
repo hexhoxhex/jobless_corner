@@ -88,3 +88,26 @@ object SourceTrouble {
     fun troubled(subjectId: String, provider: String): Boolean =
         (until[key(subjectId, provider)] ?: 0L) > android.os.SystemClock.elapsedRealtime()
 }
+
+/**
+ * Sources that ran out of time lately, on any title.
+ *
+ * When a source's own servers are down it can take minutes to say so:
+ * VidNest's seven upstreams all answered Cloudflare 522 after long waits
+ * (2026-12-17), held the search for ~112 s, and the search gave up before
+ * VixSrc was asked ("No source has this title"). Such a source goes after
+ * the others for [FOR_MS]; it is still asked, last, so it can come back.
+ */
+object SlowSources {
+    private const val FOR_MS = 20 * 60 * 1000L
+    private val until = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun note(provider: String) {
+        if (provider.isBlank()) return
+        until[provider] = android.os.SystemClock.elapsedRealtime() + FOR_MS
+        android.util.Log.i("Failover", "$provider ran out of time — asked last for the next 20 min")
+    }
+
+    fun slow(provider: String): Boolean =
+        (until[provider] ?: 0L) > android.os.SystemClock.elapsedRealtime()
+}

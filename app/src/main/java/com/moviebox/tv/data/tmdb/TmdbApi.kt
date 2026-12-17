@@ -136,6 +136,7 @@ data class TmdbDetailDto(
     @Json(name = "release_date") val releaseDate: String? = null,
     @Json(name = "first_air_date") val firstAirDate: String? = null,
     @Json(name = "number_of_seasons") val numberOfSeasons: Int? = null,
+    @Json(name = "original_language") val originalLanguage: String? = null,
     /** Per-season episode counts — the season/episode picker for a series
      *  that only the TMDB-keyed providers carry comes from here. */
     val seasons: List<TmdbSeasonDto> = emptyList(),
