@@ -267,19 +267,7 @@ object H5PlayResolver {
                 }
             }
             runCatching {
-                wv.evaluateJavascript(
-                    """
-                    (function () {
-                      window.__mbPlay = 'PENDING';
-                      fetch('/wefeed-h5api-bff/subject/play?$playQuery',
-                            { credentials: 'include' })
-                        .then(function (r) { return r.text(); })
-                        .then(function (t) { window.__mbPlay = t; })
-                        .catch(function (e) { window.__mbPlay = 'ERR:' + e; });
-                    })();
-                    """.trimIndent(),
-                    null,
-                )
+                wv.evaluateJavascript(playScript(subjectId, season, episode, playQuery), null)
             }
             val poll = object : Runnable {
                 private var waited = 0L
@@ -342,7 +330,10 @@ object H5PlayResolver {
                                                 // uid and public IP.
                                                 "limited=${data?.opt("limited")} " +
                                                 "freeNum=${data?.opt("freeNum")} " +
-                                                "vipLocked=${data?.opt("vipLocked")})",
+                                                "vipLocked=${data?.opt("vipLocked")} " +
+                                                // The answer's shape, when the
+                                                // site changes it again.
+                                                "keys=${data?.keys()?.asSequence()?.toList()})",
                                         )
                                         again()
                                     }
@@ -469,6 +460,76 @@ object H5PlayResolver {
                 )
             }
         }, 5_000)
+    }
+
+    /**
+     * The in-page ask for this title's streams. Leaves the answer (JSON
+     * text, or "ERR:<reason>") in window.__mbPlay.
+     *
+     * 2026-12-17: the site moved play to `/subject/play/v2`, and the old
+     * call now answers 403 PLAY_V2_REQUIRED, so every MovieBox title failed.
+     * v2 is a key exchange with the server, a signed request and an
+     * encrypted answer, all done by the site's own player module in the
+     * page. So the ask goes through that module: the same function the
+     * site's play button calls, run in the title's own page. The module's
+     * file name changes with every site release and its exports are
+     * minified, so it is found by what it contains (the v2 path) and the
+     * function by what it does (calls getPlay with streamSignType). If the
+     * site ever drops the module, the old call is tried as before.
+     */
+    private fun playScript(subjectId: String, season: Int, episode: Int, playQuery: String): String {
+        val se = if (season > 0) season else 0
+        val ep = if (episode > 0) episode else 0
+        return """
+            (function () {
+              window.__mbPlay = 'PENDING';
+              function done(v) { window.__mbPlay = v; }
+              function legacy() {
+                fetch('/wefeed-h5api-bff/subject/play?$playQuery', { credentials: 'include' })
+                  .then(function (r) { return r.text(); })
+                  .then(done)
+                  .catch(function (e) { done('ERR:' + e); });
+              }
+              async function findPlay() {
+                if (window.__mbPlayFn) return window.__mbPlayFn;
+                var urls = new Set();
+                performance.getEntriesByType('resource').forEach(function (e) { urls.add(e.name); });
+                document.querySelectorAll('script[src],link[href]').forEach(function (e) {
+                  urls.add(e.src || e.href);
+                });
+                var list = Array.from(urls).filter(function (u) {
+                  return /\/_nuxt\/[^\/?#]+\.js(\?|$)/.test(u);
+                });
+                for (var i = 0; i < list.length; i++) {
+                  var text = '';
+                  try { text = await (await fetch(list[i])).text(); } catch (e) { continue; }
+                  if (text.indexOf('subject/play/v2') < 0) continue;
+                  var mod = await import(list[i]);
+                  for (var k in mod) {
+                    var f = mod[k];
+                    if (typeof f === 'function' && /getPlay\(/.test(String(f)) &&
+                        /streamSignType/.test(String(f))) {
+                      window.__mbPlayFn = f;
+                      return f;
+                    }
+                  }
+                }
+                return null;
+              }
+              findPlay().then(function (play) {
+                if (!play) { legacy(); return; }
+                return Promise.resolve(play('$subjectId', $se, $ep))
+                  .then(function (r) { done(JSON.stringify(r)); })
+                  .catch(function (e) {
+                    // A refusal the site explains (free plays used up and
+                    // the like) comes back as the error's body: hand that on
+                    // so the caller reads it like any answer.
+                    if (e && e.body && typeof e.body === 'object') done(JSON.stringify(e.body));
+                    else done('ERR:' + ((e && (e.reason || e.message)) || e));
+                  });
+              }).catch(function (e) { done('ERR:find ' + ((e && e.message) || e)); });
+            })();
+        """.trimIndent()
     }
 
     @Suppress("FunctionName")

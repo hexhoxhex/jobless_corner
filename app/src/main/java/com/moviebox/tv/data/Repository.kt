@@ -706,6 +706,9 @@ class Repository(
          *  session: asked first, so a run of episodes stays on one source's
          *  numbering (two sources can number a season differently). */
         prefer: Provider? = null,
+        /** A search in the background (a better language while something
+         *  plays): no "Finding a source" in the status line. */
+        quiet: Boolean = false,
     ): PlayInfo {
         // A provider that served this title before goes first. Without this
         // every episode re-walks the whole chain — Malcolm in the Middle
@@ -770,7 +773,7 @@ class Repository(
             // a while (a provider whose mirrors are dead has to time out
             // before the next is attempted), and silence during that reads as
             // "nothing is happening". The overlay clears on first frame.
-            com.moviebox.tv.data.live.LiveStatus.note(
+            if (!quiet) com.moviebox.tv.data.live.LiveStatus.note(
                 if (tried == 1) {
                     if (exclude.isEmpty()) "Finding a source…"
                     else "That source isn't working — trying ${p.label}…"
@@ -804,7 +807,7 @@ class Repository(
                     idForProvider(p, subjectId, title, year, isSeries, season)
                 }
             }.getOrNull() ?: continue
-            com.moviebox.tv.data.live.LiveStatus.note("Loading from ${p.label}…")
+            if (!quiet) com.moviebox.tv.data.live.LiveStatus.note("Loading from ${p.label}…")
             val attempt = runCatching {
                 // Per-provider cap: one slow source must not eat the budget
                 // the others need. Generous enough for the aoneroom WebView
@@ -813,6 +816,7 @@ class Repository(
                     resolvePlay(
                         subjectId = id, resolution = resolution, season = season,
                         episode = episode, dub = dub, titleHint = title, year = year,
+                        bridgeToMovieBox = false,
                     )
                 } ?: run {
                     SlowSources.note(p.label)
@@ -851,7 +855,7 @@ class Repository(
             )
             return dubbed
         }
-        com.moviebox.tv.data.live.LiveStatus.note("No source has this title")
+        if (!quiet) com.moviebox.tv.data.live.LiveStatus.note("No source has this title")
         throw ApiException(
             if (exclude.isNotEmpty() && only == null) {
                 "None of the sources could play this right now."
@@ -859,6 +863,35 @@ class Repository(
                 lastError?.message ?: "This title isn't available right now."
             },
         )
+    }
+
+    /**
+     * One source's answer for one title, for the source check
+     * ([com.moviebox.tv.debug.SourceCheck]): the stream it would play, or
+     * the reason it can't. Same lookup and resolve the chain uses, with the
+     * same caps, but nothing is remembered: no provider memory, no slow or
+     * troubled marks.
+     */
+    suspend fun askSource(
+        p: Provider, subjectId: String, title: String, year: Int?, isSeries: Boolean,
+        season: Int?, episode: Int?,
+    ): PlayInfo {
+        val id = withDeadline(LOOKUP_TIMEOUT_MS) {
+            // A TMDB key counts as MovieBox's own id in idForProvider, so
+            // MovieBox is looked up by name here, as a catalogue pick would be.
+            if (p == Provider.AONEROOM && subjectId.startsWith("tmdb:")) {
+                resolveByTitle(title, year, isSeries)?.subjectId
+            } else {
+                idForProvider(p, subjectId, title, year, isSeries, season)
+            }
+        } ?: throw ApiException("not found on ${p.label}")
+        return withDeadline(PER_PROVIDER_TIMEOUT_MS) {
+            resolvePlay(
+                subjectId = id, season = season, episode = episode,
+                titleHint = title, year = year, bridgeToMovieBox = false,
+            )
+        }?.copy(provider = p.label, providerSubjectId = id)
+            ?: throw ApiException("took longer than ${PER_PROVIDER_TIMEOUT_MS / 1000} s")
     }
 
     /** The subjectId [p] needs for [title]. Returns the given id untouched when
@@ -1080,6 +1113,11 @@ class Repository(
         // given subjectId is dead (404 / 0 streams). Prevents infinite
         // recursion — the retry passes false.
         allowReresolve: Boolean = true,
+        /** A VixSrc id VixSrc doesn't carry may be played from MovieBox by
+         *  name. Not in the source chain, where MovieBox has its own turn:
+         *  there it played MovieBox's copy under VixSrc's name and spent a
+         *  MovieBox free play doing it (2026-12-17). */
+        bridgeToMovieBox: Boolean = true,
     ): PlayInfo {
         // VixSrc provider: TMDB-keyed ADAPTIVE HLS. Tried first for tmdb-keyed
         // picks because the manifest carries a 480p/720p/1080p H.264 ladder,
@@ -1104,6 +1142,7 @@ class Repository(
             }
             // Not on VixSrc — bridge to aoneroom by title, then continue below
             // with that subjectId (same path a tmdb: pick used to take).
+            if (!bridgeToMovieBox) throw ApiException("This title isn't available right now.")
             val bridged = titleHint?.let {
                 runCatching { resolveByTitle(it, null, isSeries) }.getOrNull()
             } ?: throw ApiException("This title isn't available right now.")
@@ -1187,7 +1226,12 @@ class Repository(
                 if (dubs.isEmpty()) null
                 else {
                     val byCode = dubs.firstOrNull { it.code.equals(dub, true) }
+                    // By the name the app shows, too: MovieBox calls a dub
+                    // "English dub" and the menu says "English" (mapDubName),
+                    // so asking for English never matched and the original
+                    // came back instead (Kung Fu Hustle, 2026-12-17).
                     val byName = dubs.firstOrNull { it.name.equals(dub, true) }
+                        ?: dubs.firstOrNull { mapDubName(it.name).equals(dub, true) }
                     val original = dubs.firstOrNull { it.original }
                     byCode ?: byName ?: original ?: dubs.first()
                 }

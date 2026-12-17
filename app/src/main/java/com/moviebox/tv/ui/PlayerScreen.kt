@@ -321,43 +321,60 @@ fun PlayerScreen(state: UiState, vm: MainViewModel) {
             originalLang = vm.originalLanguageOf(p)
         }
     }
+    /** The language the title's name asks for ("[English]"), if any. */
+    val taggedLang = remember(play?.mediaUrl) { play?.let(vm::languageAskedFor) }
     // The language check. The Truman Show came from a source as its
     // "Original" copy and played in Hindi, with no audio menu to change it
     // (2026-12-17). When every track that plays is neither in the title's
     // own language nor English: another track of this stream if one fits,
     // else the other sources are asked while this one plays on. Only when
     // the languages are known, and never over the viewer's own pick.
-    LaunchedEffect(audioOpts, originalLang) {
+    //
+    // A title whose name asks for a language ("Kung Fu Hustle [English]",
+    // MovieBox's English version) wants that one only: 7Movies' copy of it
+    // played in Hindi with Cantonese as the alternative, and Cantonese was
+    // labelled "yue", read as unknown, so nothing was looked for (2026-12-17).
+    // Unknown tracks no longer hold the search back: if one of them is the
+    // wanted language, the source moved to has it too.
+    LaunchedEffect(audioOpts, originalLang, taggedLang) {
         val p = play ?: return@LaunchedEffect
-        val want = originalLang ?: return@LaunchedEffect
-        if (p.isLive || audioOpts.isEmpty() || audioPicked) return@LaunchedEffect
-        if (p.dubs.size > 1 &&
-            !com.moviebox.tv.data.Repository.isOriginalLanguage(p.selectedDub)
-        ) return@LaunchedEffect
-        val playingNow = audioOpts.firstOrNull { it.selected } ?: return@LaunchedEffect
-        val heard = playingNow.lang ?: return@LaunchedEffect
-        if (heard == want || heard == "en") return@LaunchedEffect
-        val exo = exoRef ?: return@LaunchedEffect
-        val fits = audioOpts.firstOrNull { it.lang == "en" }
-            ?: audioOpts.firstOrNull { it.lang == want }
-        if (fits != null) {
-            android.util.Log.i(
-                "VodDiag", "audio: ${playingNow.name} was playing; ${fits.name} is in this stream too",
-            )
-            AudioTracks.select(exo, fits)
-            return@LaunchedEffect
-        }
-        if (audioOpts.any { it.lang == null }) return@LaunchedEffect
-        vm.findAudioLanguage(
-            want = want, heard = AudioTracks.nameOf(heard),
-            positionMs = exo.currentPosition, auto = true,
+        if (p.isLive || audioPicked) return@LaunchedEffect
+        val decision = AudioTracks.decide(
+            tracks = audioOpts.map { AudioTracks.Heard(it.lang, it.name, it.selected) },
+            dubs = p.dubs.map { it.name }, selectedDub = p.selectedDub,
+            original = originalLang, tagged = taggedLang,
         )
+        val exo = exoRef ?: return@LaunchedEffect
+        val playingName = audioOpts.firstOrNull { it.selected }?.name
+        when (decision) {
+            is AudioTracks.Decision.PickTrack -> {
+                val fits = audioOpts[decision.index]
+                android.util.Log.i(
+                    "VodDiag", "audio: $playingName was playing; ${fits.name} is in this stream too",
+                )
+                AudioTracks.select(exo, fits)
+            }
+            is AudioTracks.Decision.PickDub -> {
+                if (!vm.dubForLanguage(decision.name, exo.currentPosition)) {
+                    vm.findAudioLanguage(
+                        want = AudioTracks.codeFromName(decision.name) ?: "en",
+                        heard = playingName, positionMs = exo.currentPosition, auto = true,
+                    )
+                }
+            }
+            is AudioTracks.Decision.LookElsewhere -> vm.findAudioLanguage(
+                want = decision.want, heard = AudioTracks.nameOf(decision.heard),
+                positionMs = exo.currentPosition, auto = true,
+            )
+            is AudioTracks.Decision.TryForBetter -> vm.seekBetterLanguage(decision.want)
+            else -> {}
+        }
     }
     /** The audio menu, as (label, value): this stream's tracks, then any
      *  searches of the other sources. Empty when there is nothing to choose
      *  (one track, already in the right language). */
     val audioMenu: List<Pair<String, String>> = run {
-        val searches = AudioTracks.searches(audioOpts, originalLang)
+        val searches = AudioTracks.searches(audioOpts, originalLang, taggedLang)
         // A source with several dubs has its own menu (play.dubs).
         if (play == null || play.isLive || play.dubs.size > 1) emptyList()
         else if (audioOpts.size <= 1 && searches.isEmpty()) emptyList()

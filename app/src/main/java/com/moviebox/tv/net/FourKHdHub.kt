@@ -278,21 +278,62 @@ object FourKHdHub {
 
     // ---- mirror resolver chain (small pages — jsoup ok) -------------------
 
-    private fun resolveMirror(mirror: Mirror): List<String> {
+    private fun resolveMirror(mirror: Mirror, depth: Int = 0): List<String> {
         val url = mirror.url
         return when {
             url.contains("hubcloud.") -> resolveHubcloud(url)
             url.contains("hubdrive.") -> resolveHubdrive(url)
+            depth == 0 -> {
+                // 2026-12-17: every link on a title page now goes through a
+                // redirect page (greenmotors.club then .cc) instead of
+                // straight to hubcloud. Read the real target off that page.
+                // Before this, the redirect page itself was treated as the
+                // file, refused as a web page, and every 4KHDHub title came
+                // back "not available".
+                val target = get(url)?.let { gatewayTarget(it) }
+                if (target != null) resolveMirror(Mirror(target), depth + 1)
+                else if (isValidPlayback(url)) listOf(url) else emptyList()
+            }
             else -> if (isValidPlayback(url)) listOf(url) else emptyList()
         }
     }
 
+    /**
+     * The link a 4KHDHub redirect page sends the visitor on to. The page
+     * stores it for its own script as s('o', '<data>'): base64, base64 again,
+     * rot13, base64, giving {"o": base64(target), ...}. Null when the page
+     * isn't one of these.
+     */
+    internal fun gatewayTarget(html: String): String? = runCatching {
+        val data = Regex("""s\(\s*'o'\s*,\s*'([A-Za-z0-9+/=]+)'""").find(html)
+            ?.groupValues?.get(1) ?: return null
+        fun b64(s: String) = String(
+            java.util.Base64.getDecoder().decode(s.trim().padEnd((s.trim().length + 3) / 4 * 4, '=')),
+            Charsets.UTF_8,
+        )
+        val rot = b64(b64(data)).map { c ->
+            when (c) {
+                in 'a'..'z' -> 'a' + (c - 'a' + 13) % 26
+                in 'A'..'Z' -> 'A' + (c - 'A' + 13) % 26
+                else -> c
+            }
+        }.joinToString("")
+        val target = b64(org.json.JSONObject(b64(rot)).optString("o"))
+        target.takeIf { it.startsWith("https://") }
+    }.getOrNull()
+
     private fun resolveHubcloud(driveUrl: String): List<String> {
         val driveHtml = get(driveUrl) ?: return emptyList()
+        // The drive page's download button leads to the page listing the
+        // file's servers: sportverse.* until 2026-12, a hubcloud.php page on
+        // other hosts since.
         val sportverse = Jsoup.parse(driveHtml, driveUrl)
             .select("a#download")
             .map { it.attr("href") }
-            .firstOrNull { it.startsWith("https://sportverse.") }
+            .firstOrNull {
+                it.startsWith("https://") &&
+                    (it.startsWith("https://sportverse.") || "hubcloud.php" in it)
+            }
             ?: return emptyList()
         val page = get(sportverse) ?: return emptyList()
 

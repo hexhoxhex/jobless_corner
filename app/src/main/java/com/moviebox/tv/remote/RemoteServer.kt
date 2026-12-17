@@ -1080,6 +1080,62 @@ class RemoteServer(
             // Leave out some of 7Movies' servers (skip=bigbang,titan; empty
             // clears it), to test what happens when they're missing — e.g.
             // the language check on Vela's dubbed copies.
+            // The source check (see SourceCheck): POST starts a run —
+            // sources=7Movies,VidNest (default all but MovieBox), mb=1 adds
+            // MovieBox (it rations free plays), titles=N the first N titles,
+            // stop=1 ends a run. GET returns the table so far.
+            uri == "/api/debug/sourcecheck" -> {
+                if (!RemoteAccess.isSuperuser(dev)) {
+                    newFixedLengthResponse(
+                        Response.Status.FORBIDDEN, "application/json",
+                        "{\"error\":\"Superuser only\"}",
+                    )
+                } else if (method == Method.POST) {
+                    val check = com.moviebox.tv.debug.SourceCheck
+                    if (p("stop") == "1") {
+                        check.stop()
+                        ok()
+                    } else {
+                        val n = p("titles")?.toIntOrNull()
+                        val started = check.start(
+                            titles = n?.let { check.TITLES.take(it) },
+                            sources = p("sources").orEmpty().split(',')
+                                .map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                            withMovieBox = p("mb") == "1",
+                        )
+                        json("{\"started\":$started}")
+                    }
+                } else {
+                    json(com.moviebox.tv.debug.SourceCheck.json())
+                }
+            }
+
+            // Language verdicts (see SourceCheck.startVerdicts): POST starts
+            // one — titles=N the first N fixed titles (or only=a,b by name), trending=N adds N from
+            // the Trending row. Refused while something plays. GET reads it.
+            uri == "/api/debug/verdicts" -> {
+                if (!RemoteAccess.isSuperuser(dev)) {
+                    newFixedLengthResponse(
+                        Response.Status.FORBIDDEN, "application/json",
+                        "{\"error\":\"Superuser only\"}",
+                    )
+                } else if (method == Method.POST) {
+                    val check = com.moviebox.tv.debug.SourceCheck
+                    // only=Parasite,Squid: just the titles whose name has one of these.
+                    val only = p("only").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    val started = check.startVerdicts(
+                        context,
+                        titles = if (only.isNotEmpty()) {
+                            check.TITLES.filter { t -> only.any { t.title.contains(it, true) } }
+                        } else p("titles")?.toIntOrNull()?.let { check.TITLES.take(it) },
+                        trending = p("trending")?.toIntOrNull() ?: 0,
+                    )
+                    json("{\"started\":$started}")
+                } else {
+                    json(com.moviebox.tv.debug.SourceCheck.verdictsJson())
+                }
+            }
+
             uri == "/api/debug/7mskip" && method == Method.POST -> {
                 if (!RemoteAccess.isSuperuser(dev)) {
                     newFixedLengthResponse(

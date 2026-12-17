@@ -2811,7 +2811,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var lastServed: Pair<String, Repository.Provider>? = null
 
     fun changeQuality(label: String) { keepPlayingIfUnavailable(); quality = label; resolve() }
-    fun changeDub(name: String) { keepPlayingIfUnavailable(); dub = name; resolve() }
+    fun changeDub(name: String) {
+        // A dub from the playing source's own list is that source's to
+        // serve. It is asked first (it served last), but it was skipped when
+        // the language check had already marked it: MovieBox's "Kung Fu
+        // Hustle [English]" plays Chinese by default and has English as a
+        // dub, so its English could never be reached (2026-12-17).
+        _state.value.play?.takeIf { p -> p.dubs.any { it.name.equals(name, true) } }?.let { p ->
+            Repository.Provider.entries.firstOrNull { it.label.equals(p.provider, true) }
+                ?.let { failedProviders -= it }
+        }
+        keepPlayingIfUnavailable(); dub = name; resolve()
+    }
+
+    /**
+     * Switch to the playing source's own [name] dub, at [positionMs], because
+     * the copy playing isn't in a language the viewer wants (the language
+     * check in PlayerScreen). Once per stream, within the same limit as a
+     * move to another source. False when not done.
+     */
+    fun dubForLanguage(name: String, positionMs: Long): Boolean {
+        val play = _state.value.play ?: return false
+        if (play.isLive) return false
+        val key = failoverKey()
+        if (languageFor != key) {
+            languageFor = key
+            languageMoves = 0
+            languageJudged.clear()
+        }
+        if (!languageJudged.add("dub|" + play.mediaUrl)) return false
+        if (languageMoves >= MAX_LANGUAGE_MOVES) return false
+        languageMoves++
+        android.util.Log.i(
+            "VodDiag",
+            "audio: '${play.selectedDub}' on ${play.provider} isn't a wanted language; " +
+                "switching to its '$name' dub",
+        )
+        com.moviebox.tv.data.live.LiveStatus.note("Switching to $name…")
+        pendingResumeMs = positionMs.coerceAtLeast(0L)
+        changeDub(name)
+        return true
+    }
 
     /** What was playing before a language or quality change, to go back to
      *  if no source has the new one. Such a change used to tear the playing
@@ -2845,6 +2885,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrNull()
     }
 
+    /** The language the playing title's name asks for: "[English]" on
+     *  MovieBox's English version of a film. Null when it names none. */
+    fun languageAskedFor(play: PlayInfo): String? {
+        if (play.isLive) return null
+        return AudioTracks.taggedLanguage(play.title)
+            ?: _state.value.detailItem?.takeIf { it.subjectId == play.providerSubjectId ||
+                com.moviebox.tv.data.TitleClean.showKey(it.title) ==
+                com.moviebox.tv.data.TitleClean.showKey(play.title) }
+                ?.let { AudioTracks.taggedLanguage(it.title) }
+    }
+
     /** Streams already judged for their language, and how many times this
      *  episode has moved to another source for it. */
     private val languageJudged = mutableSetOf<String>()
@@ -2862,6 +2913,89 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Then it happens once per stream, at most [MAX_LANGUAGE_MOVES] times
      * per episode, and never when the viewer chose the source or a dub.
      */
+    /** The background search for a better language, while the stream it
+     *  hopes to replace plays on. */
+    private var betterJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * What plays will do (the title's own language), but [want] is preferred
+     * (English over Korean, Japanese... the user's choice, 2026-12-17). Look
+     * through the other sources in the background, reading each one's
+     * tracks without playing it, and move only to a copy that really has
+     * [want] - at the position playing then. Nothing on screen unless it
+     * moves. Once per stream, within [MAX_LANGUAGE_MOVES].
+     */
+    fun seekBetterLanguage(want: String) {
+        val play = _state.value.play ?: return
+        if (play.isLive || pinnedProvider != null || !Repository.isOriginalLanguage(dub)) return
+        val key = failoverKey()
+        if (languageFor != key) {
+            languageFor = key
+            languageMoves = 0
+            languageJudged.clear()
+        }
+        if (!languageJudged.add("better|" + play.mediaUrl)) return
+        if (languageMoves >= MAX_LANGUAGE_MOVES) return
+        val current = Repository.Provider.entries.firstOrNull { it.label.equals(play.provider, true) }
+        val item = _state.value.detailItem
+        val se = _state.value.currentSe
+        val ep = _state.value.currentEp
+        val wantName = AudioTracks.nameOf(want)
+        betterJob?.cancel()
+        betterJob = viewModelScope.launch {
+            var exclude = (if (failedFor == key) failedProviders.toSet() else emptySet()) +
+                listOfNotNull(current)
+            repeat(3) {
+                val info = runCatching {
+                    repo.resolvePlayAnyProvider(
+                        subjectId = subjectId, title = item?.title.orEmpty(), year = item?.year,
+                        isSeries = item?.isSeries ?: (se != null), resolution = quality,
+                        season = se, episode = ep, dub = "Original",
+                        exclude = exclude, quiet = true,
+                    )
+                }.getOrNull()
+                if (info == null) {
+                    android.util.Log.i("VodDiag", "audio: no other source has $wantName")
+                    return@launch
+                }
+                val found = Repository.Provider.entries.firstOrNull { it.label == info.provider }
+                    ?: return@launch
+                val via = AudioTracks.findIn(getApplication(), info, want) { dubName ->
+                    repo.resolvePlayAnyProvider(
+                        subjectId = subjectId, title = item?.title.orEmpty(), year = item?.year,
+                        isSeries = item?.isSeries ?: (se != null), resolution = quality,
+                        season = se, episode = ep, dub = dubName, only = found, quiet = true,
+                    )
+                }
+                // Something else may have started meanwhile: leave it be.
+                if (_state.value.play?.mediaUrl != play.mediaUrl) return@launch
+                if (via != null) {
+                    android.util.Log.i(
+                        "VodDiag",
+                        "audio: ${info.provider} has $wantName (${play.provider} plays " +
+                            "${play.selectedDub}) — moving there",
+                    )
+                    languageMoves++
+                    if (failedFor != key) {
+                        failedProviders.clear()
+                        failedFor = key
+                    }
+                    current?.let { failedProviders += it }
+                    lastServed = subjectId to found
+                    pendingResumeMs = com.moviebox.tv.remote.RemoteController.positionMs
+                        .takeIf { it > 0 }
+                    keepPlayingIfUnavailable()
+                    if (via.isNotEmpty()) dub = via
+                    com.moviebox.tv.data.live.LiveStatus.note("Switching to $wantName…")
+                    resolve()
+                    return@launch
+                }
+                android.util.Log.i("VodDiag", "audio: ${info.provider} has no $wantName either")
+                exclude = exclude + found
+            }
+        }
+    }
+
     fun findAudioLanguage(want: String, heard: String?, positionMs: Long, auto: Boolean) {
         val play = _state.value.play ?: return
         if (play.isLive || want.isBlank()) return
@@ -3474,7 +3608,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // and don't keep asking for it on every next episode.
                 val dubNote = if (keep != null && dub != keep.dub &&
                     !dub.contains("original", true) &&
-                    !p.selectedDub.contains(dub, true) && !dub.contains(p.selectedDub, true)
+                    !p.selectedDub.contains(dub, true) && !dub.contains(p.selectedDub, true) &&
+                    // Another source with no dub list: one file whose
+                    // languages are tracks, judged by the language check once
+                    // it plays. 4KHDHub's Kung Fu Hustle has English as its
+                    // second track and was turned away as "Original" when
+                    // English was asked for (2026-12-17).
+                    !(p.dubs.isEmpty() && !p.provider.equals(keep.play.provider, true))
                 ) {
                     "$dub isn't available for this title".also { dub = keep.dub }
                 } else null
