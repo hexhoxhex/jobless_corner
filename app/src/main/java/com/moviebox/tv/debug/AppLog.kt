@@ -124,7 +124,8 @@ object AppLog {
         "App", "AppLog", "EpisodeEnum", "Failover", "FourKHdHub", "H5", "H5Api",
         "H5Resolver", "HomeSweep", "Icefy", "IntroDb", "JsIframeResolver", "LiveDiag",
         "LiveStreamProxy", "OpenSubs", "PersonSearch", "ProviderConfig", "Reminders",
-        "RemoteAccess", "Scrub", "Search", "SeasonProbe", "SevenMovies", "SubSync",
+        "RemoteAccess", "Scrub", "Search", "SeasonProbe", "SevenMovies", "SourceCheck",
+        "SourceWatch", "SubSync",
         "UpdateChecker", "UpdateInstaller", "VidNest", "VijanaBaruBaru", "VixSrc",
         "VodDiag", "WatchNext",
     )

@@ -361,6 +361,7 @@ async function checkUpdate() {
 let debugTimer = null;
 function openDebug() {
   if (debugTimer) return;
+  refreshSources();
   refreshDebug();
   debugTimer = setInterval(refreshDebug, 2500);
 }
@@ -495,6 +496,76 @@ function rollupHtml(label, bucket) {
 }
 
 /* ---------- Bandwidth probe ---------- */
+// Film & show sources: the TV's daily source check (SourceWatch).
+async function refreshSources() {
+  const host = $("#srcHealth");
+  if (!host) return;
+  let d;
+  try { d = await get("/api/sources/health"); } catch { return; }
+  if (!d || !d.at) {
+    host.innerHTML = `<div class="muted small">No check has run yet. It runs once a day while nothing plays, or tap Check now.</div>`;
+    return;
+  }
+  const when = new Date(d.at).toLocaleString();
+  const down = new Set(d.newlyDown || []);
+  const off = new Set(d.switchedOff || []);
+  const rows = Object.entries(d.bySource || {}).map(([name, frac]) => {
+    const [ok, all] = String(frac).split("/").map(Number);
+    let cls = ok === 0 ? "err" : ok < all ? "warn" : "ok";
+    let note = "";
+    if (off.has(name)) {
+      cls = ok > 0 ? "warn" : "muted";
+      note = ok > 0
+        ? `<div class="muted small">Switched off, but serving again: it can be switched back on</div>`
+        : `<div class="muted small">Switched off for everyone</div>`;
+    } else if (down.has(name)) {
+      note = `<div class="muted small">Stopped serving since the check before</div>`;
+    }
+    return `
+      <div class="ch-row">
+        <div><div class="name">${escapeHtml(name)}</div>${note}</div>
+        <div class="badges">${badge(cls, `${ok} of ${all} titles`)}</div>
+      </div>`;
+  });
+  const v = d.verdicts;
+  if (v && v.done) {
+    const list = Array.isArray(v.rows) ? v.rows : [];
+    const own = list.filter(r => r.ok && !r.best).length;
+    const wrong = list.filter(r => !r.ok && r.heard);
+    const unclear = list.filter(r => !r.ok && !r.heard);
+    const parts = [`${v.best} in English`];
+    if (own) parts.push(`${own} in the film's own language (no copy has English)`);
+    if (wrong.length) parts.push(`wrong language: ` +
+      wrong.map(r => `${escapeHtml(r.title)} (${escapeHtml(r.heard)})`).join(", "));
+    if (unclear.length) parts.push(`couldn't tell or not playable: ` +
+      unclear.map(r => escapeHtml(r.title)).join(", "));
+    const cls = v.right === v.done ? "ok" : "warn";
+    rows.push(`
+      <div class="ch-row">
+        <div>
+          <div class="name">Language viewers hear</div>
+          <div class="muted small">${parts.join("; ")}</div>
+        </div>
+        <div class="badges">${badge(cls, `${v.right} of ${v.done} right`)}</div>
+      </div>`);
+  }
+  rows.push(`<div class="muted small" style="padding-top:6px">Last checked ${escapeHtml(when)}</div>`);
+  host.innerHTML = rows.join("");
+}
+
+const srcCheckBtn = $("#srcCheckBtn");
+if (srcCheckBtn) {
+  srcCheckBtn.onclick = async () => {
+    srcCheckBtn.disabled = true;
+    srcCheckBtn.textContent = "Starting…";
+    let r;
+    try { r = await post("/api/sources/health/run"); } catch { r = null; }
+    srcCheckBtn.textContent = r && r.started ? "Running, about 10 min" : "Not now";
+    if (r && !r.started && r.why) toast("Check waits: " + r.why);
+    setTimeout(() => { srcCheckBtn.disabled = false; srcCheckBtn.textContent = "Check now"; refreshSources(); }, 600000);
+  };
+}
+
 const bwTestBtn = $("#bwTestBtn");
 if (bwTestBtn) {
   bwTestBtn.onclick = async () => {

@@ -50,6 +50,10 @@ object ProviderConfig {
 
     @Volatile private var order: List<String> = emptyList()
     @Volatile private var disabled: Set<String> = emptySet()
+
+    /** Sources the published file switches off (the source check still
+     *  asks them, to see when they serve again). */
+    val switchedOff: Set<String> get() = disabled
     @Volatile private var loaded = false
 
     /** Apply the config to the built-in provider list. Unknown names in the

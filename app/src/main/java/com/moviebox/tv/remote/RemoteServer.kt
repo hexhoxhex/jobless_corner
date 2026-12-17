@@ -1418,6 +1418,19 @@ class RemoteServer(
             // wrong. Cleaned before it was stored (see AppLog): no links,
             // tokens, cookies, keys or IP addresses. ?problems=1 keeps only
             // warnings, errors and failures.
+            // The daily source check (SourceWatch): what each film and show
+            // source served on its last run, and the language viewers end up
+            // hearing. POST .../run starts one now (not while playing).
+            uri == "/api/sources/health" -> json(com.moviebox.tv.debug.SourceWatch.json(context))
+            uri == "/api/sources/health/run" && method == Method.POST -> {
+                if (RemoteController.isPlaying) {
+                    json("{\"started\":false,\"why\":\"something is playing\"}")
+                } else {
+                    com.moviebox.tv.debug.SourceWatchWorker.runNow(context)
+                    json("{\"started\":true}")
+                }
+            }
+
             uri == "/api/logs" -> {
                 val n = p("lines")?.toIntOrNull() ?: 400
                 val lines = com.moviebox.tv.debug.AppLog.recent(n, p("problems") == "1")

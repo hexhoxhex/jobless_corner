@@ -147,6 +147,8 @@ object SourceCheck {
 
     fun stop() { job?.cancel() }
 
+    fun stopVerdicts() { verdictJob?.cancel() }
+
     private suspend fun checkOne(repo: Repository, t: Title, p: Repository.Provider): Row {
         val t0 = System.currentTimeMillis()
         val info: PlayInfo = try {
@@ -348,6 +350,8 @@ object SourceCheck {
         var prefer: Repository.Provider? = null
         var dub = "Original"
         var wanted = AudioTracks.wantedLanguages(null, tagged)
+        // What plays so far: when a move finds nothing, the player keeps it.
+        var kept: Pair<String?, String>? = null
         // At most as many moves as the player makes (MAX_LANGUAGE_MOVES).
         repeat(4) {
             val info = try {
@@ -359,7 +363,11 @@ object SourceCheck {
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 steps += "no source: ${e.message}"
-                return Verdict(t.label, null, "", wanted, System.currentTimeMillis() - t0, steps)
+                return Verdict(
+                    t.label, kept?.first, kept?.second.orEmpty(), wanted,
+                    System.currentTimeMillis() - t0,
+                    if (kept != null) steps + "kept what played" else steps,
+                )
             }
             val provider = Repository.Provider.entries.firstOrNull { it.label == info.provider }
             if (dub != "Original" && !info.selectedDub.contains(dub, true) &&
@@ -387,6 +395,7 @@ object SourceCheck {
             val d = AudioTracks.decide(
                 tracks, info.dubs.map { it.name }, info.selectedDub, original, tagged,
             )
+            if (kept == null) kept = tracks.firstOrNull { it.selected }?.lang to info.provider
             steps += "${info.provider}[${tracks.joinToString(",") {
                 (if (it.selected) "*" else "") + (it.lang ?: "?")
             }}] ${d.javaClass.simpleName}"

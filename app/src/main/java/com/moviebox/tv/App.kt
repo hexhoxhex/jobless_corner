@@ -86,6 +86,12 @@ class App : Application(), ImageLoaderFactory {
                 runCatching {
                     com.moviebox.tv.data.live.HomeSweepWorker.schedule(this@App)
                 }
+                // And check the film and show sources once a day the same
+                // way, so a source that stops serving shows up on the
+                // remote's Debug page before viewers find it.
+                runCatching {
+                    com.moviebox.tv.debug.SourceWatchWorker.schedule(this@App)
+                }
             }
         }.apply { isDaemon = true }.start()
     }

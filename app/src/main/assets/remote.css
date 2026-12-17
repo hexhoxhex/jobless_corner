@@ -742,6 +742,7 @@ button.icon-btn { flex: 0 0 auto; padding: 8px 10px; }
 .badge.ok    { background: rgba(76,175,80,.18);  color: #4caf50; }
 .badge.warn  { background: rgba(240,160,32,.22); color: #f0a020; }
 .badge.err   { background: rgba(229,72,77,.20);  color: #e5484d; }
+.badge.muted { background: rgba(127,127,127,.16); color: var(--muted, #9a9a9a); }
 
 .debug-events { display: flex; flex-direction: column; gap: 5px; }
 .debug-events .ev {
